@@ -1120,8 +1120,9 @@ export function createScalpExecutor(deps = {}) {
     };
     const reference=()=>{
       const p=ctx.proxy?.snapshot(asset,target,side);
+      const minimumCushion = asset === 'COPPER' ? 0.005 : PILOT_WICK_MARKETS[asset].minimumCushion;
       if (p?.status!=='FRESH_PROXY' || !Number.isFinite(p.estimatedCushion) ||
-          p.estimatedCushion+1e-9<PILOT_WICK_MARKETS[asset].minimumCushion ||
+          p.estimatedCushion+1e-9<minimumCushion ||
           ![15,60].every(k=>Number.isFinite(p.movement?.[k]?.cushionChange) &&
             p.movement[k].cushionChange>=-1e-9)) return null;
       return p;
