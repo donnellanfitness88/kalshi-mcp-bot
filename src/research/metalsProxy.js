@@ -127,14 +127,19 @@ export class MetalsProxy {
     });
     ws.on('message',data=>{
       try {const message=JSON.parse(data.toString());
-        if(message.type==='subscriptionError') {
-          const subscription=SUBSCRIPTIONS.find(s=>s.id===message.subscriptionId);
-          if(subscription && subscription.id!==1) {
-            this.log({event:'PROXY_SUBSCRIPTION_ERROR',endpoint:index,
-              subscriptionId:subscription.id,assets:subscription.assets});
+        if (message.type === 'subscriptionError' || message.type === 'error') {
+          const reason = typeof message.message === 'string'
+            ? message.message.replaceAll(key, '[redacted]').slice(0, 300)
+            : undefined;
+          if (message.type === 'error') {
+            this.log({event:'PROXY_PROVIDER_ERROR',endpoint:index,reason});
             return;
           }
-          denied=true;this.log({event:'PROXY_SUBSCRIPTION_ERROR',endpoint:index});ws.close();
+          const subscription=SUBSCRIPTIONS.find(s=>s.id===message.subscriptionId);
+          this.log({event:'PROXY_SUBSCRIPTION_ERROR',endpoint:index,
+            subscriptionId:subscription?.id,assets:subscription?.assets,reason});
+          if (subscription && subscription.id !== 1) return;
+          denied=true;ws.close();
         } else this.ingest(message);
       } catch {} // Do not print payloads or credentials.
     });
