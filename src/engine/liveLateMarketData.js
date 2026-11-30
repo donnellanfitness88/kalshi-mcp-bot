@@ -1,4 +1,4 @@
-import { activeMetalMarket, estimateMetalEntry, publicMetalRead } from '../research/metalsObserver.js';
+import { activeMetalMarket, estimateMetalEntry, publicMetalRead, startFxPaperObserver } from '../research/metalsObserver.js';
 import { MetalsProxy } from '../research/metalsProxy.js';
 import { FALLING_NINETY_BUDGET, LIVE_LATE_MARKETS, fallingNinetyEnabled, isPilotWick } from './lateMarkets.js';
 
@@ -107,7 +107,12 @@ export class LiveLateMarketData {
 
 export function startLiveLateMarketData() {
   const data=new LiveLateMarketData();
-  data.proxy=new MetalsProxy({log:data.log}).start(process.env.PYTH_PRO_API_KEY);
+  const fxPaper = process.env.FX_PAPER_ENABLED !== 'false';
+  data.proxy=new MetalsProxy({log:data.log,fxPaper}).start(process.env.PYTH_PRO_API_KEY);
+  if (fxPaper) {
+    try { startFxPaperObserver(data.proxy); }
+    catch (error) { data.log({event:'FX_PAPER_START_ERROR',message:error.message}); }
+  }
   void data.refreshMarkets();
   return data;
 }

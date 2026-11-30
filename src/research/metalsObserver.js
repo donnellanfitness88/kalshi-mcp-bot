@@ -11,7 +11,8 @@ import {evaluateShrinkingCushion} from '../engine/shrinkingCushion.js';
 // Observation only: this module never imports authenticated clients or order code.
 // Keep the existing name/journal to preserve accumulated metals observations.
 export const METALS = { GOLD: 'KXGOLD15M', SILVER: 'KXSILVER15M', EURUSD:'KXEURUSD15M', USDJPY:'KXUSDJPY15M' };
-const PAPER_MARKETS = { WTI: 'KXWTI15M', COPPER: 'KXCOPPER15M', USDCAD: 'KXUSDCAD15M' };
+const FX_PAPER_MARKETS = {GBPUSD:'KXGBPUSD15M',AUDUSD:'KXAUDUSD15M'};
+const PAPER_MARKETS = {...FX_PAPER_MARKETS, WTI: 'KXWTI15M', COPPER: 'KXCOPPER15M', USDCAD: 'KXUSDCAD15M' };
 const PAPER_WICK_BUDGET = 300;
 const OBSERVED_MARKETS = {...METALS,...PAPER_MARKETS};
 const SERIES_PATTERN = Object.values(OBSERVED_MARKETS).join('|');
@@ -212,8 +213,9 @@ export function fileObserverStore(directory = metalsDirectory()) {
 
 export class MetalsObserver {
   constructor({read=publicMetalRead, store=fileObserverStore(), now=Date.now, proxy=null,
+    paperMarkets={WTI:PAPER_MARKETS.WTI,COPPER:PAPER_MARKETS.COPPER,USDCAD:PAPER_MARKETS.USDCAD},
     log=event=>console.log('[METALS_OBSERVER] '+JSON.stringify(event))}={}) {
-    Object.assign(this,{read,store,now,log,proxy});
+    Object.assign(this,{read,store,now,log,proxy,paperMarkets});
     this.startedAt=this.now();
     this.state=store.load() ?? {version:1, markets:{}, totals:{}};
     if(this.state.version!==1 || !this.state.markets || !this.state.totals) throw new Error('Invalid metals observer journal');
@@ -271,6 +273,7 @@ export class MetalsObserver {
       if(this.paperWaitingForProxy.delete(asset))
         this.emit({event:'PAPER_BOOK_PROXY_READY',asset,ticker:market.ticker});
     }
+    if (Object.hasOwn(FX_PAPER_MARKETS,asset) && seconds>180) return;
     // Reuse the same public book read for both studies during staged windows.
     // Some newly opened markets publish their strike after initial discovery.
     // Refresh missing targets without discarding prior observations or candidates.
@@ -511,14 +514,17 @@ export class MetalsObserver {
       try { await this.settleOne(); } catch(e) { this.emit({event:'SETTLEMENT_ERROR',message:e.message}); }
     } finally { this.busy=false; }
   }
-  async tickPaper() {
+  async tickPaper({settle=false} = {}) {
     if(this.paperBusy) return;
     this.paperBusy=true;
     try {
-      await Promise.all(Object.keys(PAPER_MARKETS).map(async asset=>{
+      await Promise.all(Object.keys(this.paperMarkets).map(async asset=>{
         try { await this.discover(asset); await this.observe(asset); }
         catch(e) { this.emit({event:'READ_ERROR',asset,message:e.message}); }
       }));
+      if (settle) {
+        try { await this.settleOne(); } catch(e) { this.emit({event:'SETTLEMENT_ERROR',message:e.message}); }
+      }
     } finally { this.paperBusy=false; }
   }
   start() {
@@ -534,6 +540,18 @@ export class MetalsObserver {
     return this;
   }
   stop() { clearInterval(this.timer); clearInterval(this.paperTimer); this.proxy?.stop(); }
+}
+
+export function startFxPaperObserver(proxy) {
+  const observer=new MetalsObserver({proxy,paperMarkets:FX_PAPER_MARKETS,
+    store:fileObserverStore(path.join(metalsDirectory(),'fx-paper')),
+    log:event=>console.log('[FX_PAPER] '+JSON.stringify(event))});
+  observer.emit({event:'STARTED',assets:FX_PAPER_MARKETS,wickBudget:PAPER_WICK_BUDGET,liveOrders:false});
+  const tick=()=>void observer.tickPaper({settle:true});
+  tick();
+  observer.paperTimer=setInterval(tick,5000);
+  observer.paperTimer.unref?.();
+  return observer;
 }
 
 export function startMetalsObserver() {

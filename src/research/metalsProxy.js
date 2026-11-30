@@ -8,6 +8,14 @@ export const PROXY_FEEDS = {GOLD:{id:346,symbol:'Metal.XAU/USD',quoteUnit:'USD',
   WTI:{id:3063,symbol:'Commodities.Index.PYTHOIL/USD',quoteUnit:'USD per barrel',pipSize:null},
   COPPER:{id:3266,symbol:'Commodities.Index.COPPER/USD',quoteUnit:'USD per pound',pipSize:null},
   USDCAD:{id:338,symbol:'FX.USD/CAD',quoteUnit:'CAD per USD',pipSize:.0001}};
+const FX_PAPER_FEEDS = {
+  GBPUSD:{id:333,symbol:'FX.GBP/USD',quoteUnit:'USD per GBP',pipSize:.0001},
+  AUDUSD:{id:315,symbol:'FX.AUD/USD',quoteUnit:'USD per AUD',pipSize:.0001},
+};
+const FX_PAPER_SUBSCRIPTIONS = [
+  {id:6,assets:['GBPUSD']},
+  {id:7,assets:['AUDUSD']},
+];
 const SUBSCRIPTIONS = [
   {id:1,assets:['GOLD','SILVER']},
   {id:2,assets:['EURUSD','USDJPY']},
@@ -22,16 +30,18 @@ const MAX_HISTORY_POINTS = 4000;
 const numeric = v => (typeof v==='number' || typeof v==='string' && v.trim()!=='') ? Number(v) : NaN;
 
 export class MetalsProxy {
-  constructor({now=Date.now,log=()=>{},Socket=WebSocket}={}) {
-    Object.assign(this,{now,log,Socket}); this.history=Object.fromEntries(Object.keys(PROXY_FEEDS).map(a=>[a,[]])); this.sockets=[];this.timers=new Set();
+  constructor({now=Date.now,log=()=>{},Socket=WebSocket,fxPaper=false}={}) {
+    this.feeds=fxPaper?{...PROXY_FEEDS,...FX_PAPER_FEEDS}:PROXY_FEEDS;
+    this.subscriptions=fxPaper?[...SUBSCRIPTIONS,...FX_PAPER_SUBSCRIPTIONS]:SUBSCRIPTIONS;
+    Object.assign(this,{now,log,Socket}); this.history=Object.fromEntries(Object.keys(this.feeds).map(a=>[a,[]])); this.sockets=[];this.timers=new Set();
     this.feedDiagnostics=new Map();
   }
   ingest(message) {
     if(message?.type!=='streamUpdated' || !Array.isArray(message.parsed?.priceFeeds))return;
-    const subscription=SUBSCRIPTIONS.find(s=>s.id===message.subscriptionId);
+    const subscription=this.subscriptions.find(s=>s.id===message.subscriptionId);
     if(!subscription)return;
     for(const row of message.parsed.priceFeeds) {
-      const asset=subscription.assets.find(a=>PROXY_FEEDS[a].id===row.priceFeedId);
+      const asset=subscription.assets.find(a=>this.feeds[a].id===row.priceFeedId);
       if(!asset)continue;
       const exponent=numeric(row.exponent), mantissa=numeric(row.price), sourceAt=numeric(row.feedUpdateTimestamp)/1000;
       const price=mantissa/10**(-exponent), at=this.now(), age=at-sourceAt;
@@ -64,6 +74,8 @@ export class MetalsProxy {
       if(rejection)continue;
       const confidence=numeric(row.confidence)/10**(-exponent);
       const point={sourceAt,receivedAt:at,price,confidence:Number.isFinite(confidence)&&confidence>=0?confidence:null};
+      if (Object.hasOwn(FX_PAPER_FEEDS,asset) && !last)
+        this.log({event:'FX_PAPER_FEED_READY',asset,sourceAt,ageMs:age});
       // Preserve every distinct source update. One-second bucketing discarded
       // points required by the shrinking guard's 500ms checkpoint tolerance.
       history.push(point);
@@ -79,8 +91,8 @@ export class MetalsProxy {
   }
   snapshot(asset,target,side) {
     const history=this.history[asset]??[],last=history.at(-1), at=this.now();
-    const meta={source:PROXY_FEEDS[asset]?.symbol??null,referenceType:PAPER_FEEDS.has(asset)?'PYTH_REFERENCE_FEED':'SPOT_PROXY_NOT_SETTLEMENT',
-      quoteUnit:PROXY_FEEDS[asset]?.quoteUnit??null,pipSize:PROXY_FEEDS[asset]?.pipSize??null,
+    const meta={source:this.feeds[asset]?.symbol??null,referenceType:PAPER_FEEDS.has(asset)?'PYTH_REFERENCE_FEED':'SPOT_PROXY_NOT_SETTLEMENT',
+      quoteUnit:this.feeds[asset]?.quoteUnit??null,pipSize:this.feeds[asset]?.pipSize??null,
       officialReferencePrice:null,proxyIndexDifference:null};
     if(!last || at-last.sourceAt<0 || at-last.sourceAt>2000)return {...meta,status:'UNAVAILABLE_OR_STALE',price:null,estimatedCushion:null};
     const t=numeric(target),direction=side==='yes'?1:side==='no'?-1:null;
@@ -102,7 +114,7 @@ export class MetalsProxy {
   start(key) {
     if(!key){this.log({event:'PROXY_DISABLED',reason:'PYTH_PRO_API_KEY_NOT_SET'});return this;}
     this.stopped=false;
-    this.log({event:'PROXY_STARTED',feeds:PROXY_FEEDS,referenceType:'SPOT_PROXY_NOT_SETTLEMENT',
+    this.log({event:'PROXY_STARTED',feeds:this.feeds,referenceType:'SPOT_PROXY_NOT_SETTLEMENT',
       historyPolicy:'ALL_DISTINCT_SOURCE_UPDATES',historyRetentionMs:HISTORY_RETENTION_MS,maxHistoryPoints:MAX_HISTORY_POINTS});
     URLS.forEach((url,index)=>this.connect(url,index,key));return this;
   }
@@ -119,8 +131,8 @@ export class MetalsProxy {
     ws.on('open',()=>{
       if(this.stopped){ws.close();return;}
       // Isolate each new feed so an entitlement error leaves other subscriptions running.
-      for(const {id,assets} of SUBSCRIPTIONS) {
-        ws.send(JSON.stringify({type:'subscribe',subscriptionId:id,priceFeedIds:assets.map(a=>PROXY_FEEDS[a].id),
+      for(const {id,assets} of this.subscriptions) {
+        ws.send(JSON.stringify({type:'subscribe',subscriptionId:id,priceFeedIds:assets.map(a=>this.feeds[a].id),
           properties:['price','exponent','confidence','feedUpdateTimestamp','marketSession'],
           formats:[],channel:'fixed_rate@200ms',ignoreInvalidFeeds:true}));
       }
@@ -135,7 +147,7 @@ export class MetalsProxy {
             this.log({event:'PROXY_PROVIDER_ERROR',endpoint:index,reason});
             return;
           }
-          const subscription=SUBSCRIPTIONS.find(s=>s.id===message.subscriptionId);
+          const subscription=this.subscriptions.find(s=>s.id===message.subscriptionId);
           this.log({event:'PROXY_SUBSCRIPTION_ERROR',endpoint:index,
             subscriptionId:subscription?.id,assets:subscription?.assets,reason});
           if (subscription && subscription.id !== 1) return;
