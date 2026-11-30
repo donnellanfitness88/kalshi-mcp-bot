@@ -256,7 +256,14 @@ export function createScalpExecutor(deps = {}) {
   function shrinkingCheck(ctx, distance, stageBudget, wick = false) {
     const key = wick ? 'wick:'+ctx.asset+':'+distance.side : ctx.asset;
     const requireLongRecovery=wick || stageBudget>=25;
-    const extraOptions=wick ? {stabilizationSeconds:5,requireLongAlways:isPythLateMarket(ctx.asset),requireStableAlways:ctx.asset==='COPPER'} : stageBudget===900?{stabilizationSeconds:5,requireLongAlways:true}:{};
+    const previousGuard = shrinkingGuards[key];
+    const eurUsdWarned = ctx.asset === 'EURUSD' && previousGuard?.ticker === ctx.s.ticker &&
+      previousGuard.side === distance.side && previousGuard.triggeredAt != null;
+    const extraOptions = wick ? {
+      stabilizationSeconds: 5,
+      requireLongAlways: isPythLateMarket(ctx.asset),
+      requireStableAlways: ctx.asset === 'COPPER' || eurUsdWarned,
+    } : stageBudget === 900 ? {stabilizationSeconds:5,requireLongAlways:true} : {};
     const pilot = PILOT_WICK_MARKETS[ctx.asset];
     const pythLate = isPythLateMarket(ctx.asset);
     const maxHistoryGapMs = pythLate ? PYTH_LIVE_MAX_HISTORY_GAP_MS : undefined;
@@ -287,6 +294,14 @@ export function createScalpExecutor(deps = {}) {
       ? repeatedCrossingGuard(projected, ctx.asset, distance.side, distance.target,
           ctx.s.marketCloseTs, now, ctx.proxy?.history?.[ctx.asset], pilot?.repeatedCrossingCushion)
       : projected;
+    if (!wick && checked?.allowed && ctx.asset === 'EURUSD') {
+      const eurUsdLadderMinimum = 0.00013; // 1.3 pips.
+      if (!Number.isFinite(checked.currentCushion) ||
+          checked.currentCushion + 1e-9 < eurUsdLadderMinimum) {
+        return {...checked, allowed: false, reason: 'EURUSD_LADDER_CUSHION_TOO_SMALL',
+          minimumCushion: eurUsdLadderMinimum};
+      }
+    }
     if (!wick && checked?.allowed && ctx.asset === 'USDJPY') {
       const usdJpyLadderMinimum = 0.014; // 1.4 pips.
       if (!Number.isFinite(checked.currentCushion) ||
