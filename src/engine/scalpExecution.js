@@ -47,6 +47,7 @@ const btcChartSetupWindowMs = 90000;
 const btcChartMaxReferenceGapMs = 1500;
 const btcChartMinEntryPrice = 0.05;
 const wickStage = Object.freeze({id:'wick_5s',minPrice:0.90});
+const metalCushionFloors = Object.freeze({GOLD:1.50,SILVER:0.05});
 const fallingNinetyStage = Object.freeze({id:'falling_90_cushion_trend',budget:FALLING_NINETY_BUDGET});
 const wickAsset = asset => asset==='BTC' || isPythLateMarket(asset) || isCryptoWick(asset);
 const wickBudgetFor = asset => {
@@ -253,7 +254,8 @@ export function createScalpExecutor(deps = {}) {
   const getReferenceHistory = deps.getReferenceHistory ?? (asset => benchmarkFeed.getHistory(asset));
   const getBtcReferenceDiagnostics = deps.getBtcReferenceDiagnostics ?? (() => benchmarkFeed.getBtcDiagnostics?.() ?? null);
   let shrinkingGuards = {};
-  function shrinkingCheck(ctx, distance, stageBudget, wick = false) {
+  function shrinkingCheck(ctx, distance, stage, wick = false) {
+    const stageBudget = stage.budget;
     const key = wick ? 'wick:'+ctx.asset+':'+distance.side : ctx.asset;
     const requireLongRecovery=wick || stageBudget>=25;
     const previousGuard = shrinkingGuards[key];
@@ -317,6 +319,12 @@ export function createScalpExecutor(deps = {}) {
         return {...checked, allowed: false, reason: 'USDJPY_LADDER_ADD_CUSHION_NOT_WIDENING'};
       }
     }
+    if (!wick && stage.id === 'under_45_extra' && checked?.allowed && Object.hasOwn(metalCushionFloors,ctx.asset)) {
+      const minimumCushion = metalCushionFloors[ctx.asset];
+      if (!Number.isFinite(checked.currentCushion) || checked.currentCushion + 1e-9 < minimumCushion) {
+        return {...checked, allowed:false, reason:'METAL_EXTRA_LADDER_CUSHION_TOO_SMALL', minimumCushion};
+      }
+    }
     if (!wick || !checked?.allowed) return referenceHistory ? referenceFailure(checked) : checked;
     if (pilot && !checked.crossingHistoryComplete) {
       return {...checked, allowed: false, reason: 'PILOT_WICK_CROSSING_HISTORY_INCOMPLETE'};
@@ -377,14 +385,14 @@ export function createScalpExecutor(deps = {}) {
       }
     }
     if (ctx.asset === 'GOLD') {
-      const goldWickMinimum = 1.50; // USD per troy ounce.
+      const goldWickMinimum = metalCushionFloors.GOLD; // USD per troy ounce.
       if (!Number.isFinite(checked.currentCushion) || checked.currentCushion + 1e-9 < goldWickMinimum) {
         return {...checked, allowed: false, reason: 'GOLD_WICK_CUSHION_TOO_SMALL',
           minimumCushion: goldWickMinimum};
       }
     }
     if (ctx.asset === 'SILVER') {
-      const silverWickMinimum = 0.05;
+      const silverWickMinimum = metalCushionFloors.SILVER;
       if (!Number.isFinite(checked.currentCushion) || checked.currentCushion + 1e-9 < silverWickMinimum) {
         return {...checked, allowed: false, reason: 'SILVER_WICK_CUSHION_TOO_SMALL',
           silverWickMinimum};
@@ -987,7 +995,7 @@ export function createScalpExecutor(deps = {}) {
           initialTier ? { shrinkingGuard: initialTier } : undefined);
         return;
       }
-      const shrink = cryptoWick ? initialTier : shrinkingCheck(ctx,check,signal.stage.budget,wick);
+      const shrink = cryptoWick ? initialTier : shrinkingCheck(ctx,check,signal.stage,wick);
       if (shrink && !shrink.allowed) { entryBlocked(asset,shrink.reason,{shrinkingGuard:shrink}); return; }
     }
     lastAttempt = Date.now();
@@ -1053,7 +1061,7 @@ export function createScalpExecutor(deps = {}) {
       entryBlocked(asset, distanceCheck.reason, { proximity: distanceCheck }); return;
     }
     const shrinkCheck = cryptoWick ? checkCryptoTier(distanceCheck) :
-      distanceCheck ? shrinkingCheck(ctx,distanceCheck,fresh.stage.budget,wick) : null;
+      distanceCheck ? shrinkingCheck(ctx,distanceCheck,fresh.stage,wick) : null;
     if (cryptoWick && !shrinkCheck?.allowed) {
       entryBlocked(asset, shrinkCheck?.reason ?? 'CRYPTO_WICK_TIER_UNCONFIRMED',
         shrinkCheck ? { shrinkingGuard: shrinkCheck } : undefined);
@@ -1125,6 +1133,7 @@ export function createScalpExecutor(deps = {}) {
           p.estimatedCushion+1e-9<minimumCushion ||
           ![15,60].every(k=>Number.isFinite(p.movement?.[k]?.cushionChange) &&
             p.movement[k].cushionChange>=-1e-9)) return null;
+      if (asset === 'WTI' && p.movement[60].cushionChange <= 1e-9) return null;
       return p;
     };
     if (!eligible()) return;
