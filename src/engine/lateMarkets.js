@@ -12,17 +12,25 @@ export const PILOT_WICK_BUDGET = 100;
 export const PILOT_WICK_CUTOFF_SECONDS = 30;
 export const pilotWickEnabled = () => process.env.PILOT_WICK_LIVE_ENABLED !== 'false';
 
+// These two FX series use the wick strategy only.
+export const FX_WICK_MARKETS = Object.freeze({
+  GBPUSD: {series:'KXGBPUSD15M',exchangeIndex:0},
+  AUDUSD: {series:'KXAUDUSD15M',exchangeIndex:0},
+});
+export const isFxWick = asset => Object.hasOwn(FX_WICK_MARKETS,asset);
+
 // Pyth-backed live settlement markets. Large BTC observation is deliberately absent.
 export const LIVE_LATE_MARKETS = Object.freeze({
   GOLD: {series:'KXGOLD15M',exchangeIndex:2},
   SILVER: {series:'KXSILVER15M',exchangeIndex:2},
   EURUSD: {series:'KXEURUSD15M',exchangeIndex:0},
   USDJPY: {series:'KXUSDJPY15M',exchangeIndex:0},
-  ...PILOT_WICK_MARKETS
+  ...PILOT_WICK_MARKETS,
+  ...FX_WICK_MARKETS,
 });
 export const MANAGED_ASSETS = ['BTC','ETH',...Object.keys(LIVE_LATE_MARKETS), ...CRYPTO_WICK_ASSETS];
 export const fourMarketsEnabled = () => process.env.LATE_MARKETS_LIVE_ENABLED !== 'false';
 export const exchangeForAsset = asset => LIVE_LATE_MARKETS[asset]?.exchangeIndex ?? 2;
 export const isPilotWick = asset => Object.hasOwn(PILOT_WICK_MARKETS,asset);
 export const isPythLateMarket = asset => Object.hasOwn(LIVE_LATE_MARKETS,asset);
-export const isFourMarket = asset => isPythLateMarket(asset) && !isPilotWick(asset);
+export const isFourMarket = asset => isPythLateMarket(asset) && !isPilotWick(asset) && !isFxWick(asset);
