@@ -365,6 +365,13 @@ export function createScalpExecutor(deps = {}) {
           minimumCushionChange60};
       }
     }
+    if (ctx.asset === 'GOLD') {
+      const goldWickMinimum = 1.50; // USD per troy ounce.
+      if (!Number.isFinite(checked.currentCushion) || checked.currentCushion + 1e-9 < goldWickMinimum) {
+        return {...checked, allowed: false, reason: 'GOLD_WICK_CUSHION_TOO_SMALL',
+          minimumCushion: goldWickMinimum};
+      }
+    }
     if (ctx.asset === 'SILVER') {
       const silverWickMinimum = 0.05;
       if (!Number.isFinite(checked.currentCushion) || checked.currentCushion + 1e-9 < silverWickMinimum) {
