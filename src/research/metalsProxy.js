@@ -16,6 +16,16 @@ const FX_PAPER_SUBSCRIPTIONS = [
   {id:6,assets:['GBPUSD']},
   {id:7,assets:['AUDUSD']},
 ];
+const EXTRA_PAPER_FEEDS = {
+  BRENT:{id:3446,symbol:'Commodities.Index.BRENT/USD',quoteUnit:'USD per barrel',pipSize:null},
+  USDMXN:{id:341,symbol:'FX.USD/MXN',quoteUnit:'MXN per USD',pipSize:.0001},
+  PLATINUM:{id:1781,symbol:'Metal.XPT/USD',quoteUnit:'USD per troy ounce',pipSize:null},
+};
+const EXTRA_PAPER_SUBSCRIPTIONS = [
+  {id:8,assets:['BRENT']},
+  {id:9,assets:['USDMXN']},
+  {id:10,assets:['PLATINUM']},
+];
 const SUBSCRIPTIONS = [
   {id:1,assets:['GOLD','SILVER']},
   {id:2,assets:['EURUSD','USDJPY']},
@@ -23,16 +33,17 @@ const SUBSCRIPTIONS = [
   {id:4,assets:['COPPER']},
   {id:5,assets:['USDCAD']}
 ];
-const PAPER_FEEDS = new Set(['WTI','COPPER','USDCAD']);
+const PAPER_FEEDS = new Set(['WTI','COPPER','USDCAD',...Object.keys(EXTRA_PAPER_FEEDS)]);
 const URLS = [0,1,2].map(i=>`wss://pyth-lazer-${i}.dourolabs.app/v1/stream`);
 const HISTORY_RETENTION_MS = 310000;
 const MAX_HISTORY_POINTS = 4000;
 const numeric = v => (typeof v==='number' || typeof v==='string' && v.trim()!=='') ? Number(v) : NaN;
 
 export class MetalsProxy {
-  constructor({now=Date.now,log=()=>{},Socket=WebSocket,fxPaper=false}={}) {
-    this.feeds=fxPaper?{...PROXY_FEEDS,...FX_PAPER_FEEDS}:PROXY_FEEDS;
-    this.subscriptions=fxPaper?[...SUBSCRIPTIONS,...FX_PAPER_SUBSCRIPTIONS]:SUBSCRIPTIONS;
+  constructor({now=Date.now,log=()=>{},Socket=WebSocket,fxPaper=false,extraPaper=false}={}) {
+    this.feeds={...PROXY_FEEDS,...(fxPaper?FX_PAPER_FEEDS:{}),...(extraPaper?EXTRA_PAPER_FEEDS:{})};
+    this.subscriptions=[...SUBSCRIPTIONS,...(fxPaper?FX_PAPER_SUBSCRIPTIONS:[]),
+      ...(extraPaper?EXTRA_PAPER_SUBSCRIPTIONS:[])];
     Object.assign(this,{now,log,Socket}); this.history=Object.fromEntries(Object.keys(this.feeds).map(a=>[a,[]])); this.sockets=[];this.timers=new Set();
     this.feedDiagnostics=new Map();
   }
@@ -74,7 +85,7 @@ export class MetalsProxy {
       if(rejection)continue;
       const confidence=numeric(row.confidence)/10**(-exponent);
       const point={sourceAt,receivedAt:at,price,confidence:Number.isFinite(confidence)&&confidence>=0?confidence:null};
-      if (Object.hasOwn(FX_PAPER_FEEDS,asset) && !last)
+      if (!last && (Object.hasOwn(FX_PAPER_FEEDS,asset) || Object.hasOwn(EXTRA_PAPER_FEEDS,asset)))
         this.log({event:'FX_PAPER_FEED_READY',asset,sourceAt,ageMs:age});
       // Preserve every distinct source update. One-second bucketing discarded
       // points required by the shrinking guard's 500ms checkpoint tolerance.

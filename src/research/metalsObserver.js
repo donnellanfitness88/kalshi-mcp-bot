@@ -11,8 +11,11 @@ import {evaluateShrinkingCushion} from '../engine/shrinkingCushion.js';
 // Observation only: this module never imports authenticated clients or order code.
 // Keep the existing name/journal to preserve accumulated metals observations.
 export const METALS = { GOLD: 'KXGOLD15M', SILVER: 'KXSILVER15M', EURUSD:'KXEURUSD15M', USDJPY:'KXUSDJPY15M' };
-const FX_PAPER_MARKETS = {GBPUSD:'KXGBPUSD15M',AUDUSD:'KXAUDUSD15M'};
-const PAPER_MARKETS = {...FX_PAPER_MARKETS, WTI: 'KXWTI15M', COPPER: 'KXCOPPER15M', USDCAD: 'KXUSDCAD15M' };
+const ADDITIONAL_PAPER_MARKETS = {
+  GBPUSD:'KXGBPUSD15M',AUDUSD:'KXAUDUSD15M',
+  BRENT:'KXBRENT15M',USDMXN:'KXUSDMXN15M',PLATINUM:'KXPLATINUM15M',
+};
+const PAPER_MARKETS = {...ADDITIONAL_PAPER_MARKETS, WTI: 'KXWTI15M', COPPER: 'KXCOPPER15M', USDCAD: 'KXUSDCAD15M' };
 const PAPER_WICK_BUDGET = 300;
 const OBSERVED_MARKETS = {...METALS,...PAPER_MARKETS};
 const SERIES_PATTERN = Object.values(OBSERVED_MARKETS).join('|');
@@ -273,7 +276,7 @@ export class MetalsObserver {
       if(this.paperWaitingForProxy.delete(asset))
         this.emit({event:'PAPER_BOOK_PROXY_READY',asset,ticker:market.ticker});
     }
-    if (Object.hasOwn(FX_PAPER_MARKETS,asset) && seconds>180) return;
+    if (Object.hasOwn(ADDITIONAL_PAPER_MARKETS,asset) && seconds>180) return;
     // Reuse the same public book read for both studies during staged windows.
     // Some newly opened markets publish their strike after initial discovery.
     // Refresh missing targets without discarding prior observations or candidates.
@@ -543,10 +546,10 @@ export class MetalsObserver {
 }
 
 export function startFxPaperObserver(proxy) {
-  const observer=new MetalsObserver({proxy,paperMarkets:FX_PAPER_MARKETS,
+  const observer=new MetalsObserver({proxy,paperMarkets:ADDITIONAL_PAPER_MARKETS,
     store:fileObserverStore(path.join(metalsDirectory(),'fx-paper')),
     log:event=>console.log('[FX_PAPER] '+JSON.stringify(event))});
-  observer.emit({event:'STARTED',assets:FX_PAPER_MARKETS,wickBudget:PAPER_WICK_BUDGET,liveOrders:false});
+  observer.emit({event:'STARTED',assets:ADDITIONAL_PAPER_MARKETS,wickBudget:PAPER_WICK_BUDGET,liveOrders:false});
   const tick=()=>void observer.tickPaper({settle:true});
   tick();
   observer.paperTimer=setInterval(tick,5000);
