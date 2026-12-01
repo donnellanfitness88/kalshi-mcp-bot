@@ -1,20 +1,11 @@
 const minimum = { EURUSD: 0.00030, USDJPY: 0.030, GOLD: 4, SILVER: 0.10 };
 
-export function repeatedCrossingGuard(check, asset, side, target, close, now, history,
-  repeatedMinimum = minimum[asset], lookbackMs = 180000) {
-  if (!check?.allowed || repeatedMinimum === undefined) return check;
-  const start = close - lookbackMs;
-  const latest = history?.at(-1);
-  if (!Number.isFinite(close) || now < start || now >= close || !Number.isFinite(target) ||
-      target <= 0 || !['yes', 'no'].includes(side) || !Number.isFinite(latest?.sourceAt) ||
-      latest.sourceAt > now || now - latest.sourceAt > 2000 || !Number.isFinite(latest.price)) {
-    return { ...check, allowed: false, reason: 'CROSSING_DATA_UNAVAILABLE' };
-  }
-
+function scanCrossings(history, start, target) {
   let crossings = 0;
   let previousSign = 0;
   let previousTime;
   let complete = true;
+  let closest = Infinity;
   // Source updates are ordered and deduplicated at ingestion. A pre-window
   // sample establishes coverage only; both sides of a flip must be in-window.
   for (const point of history) {
@@ -26,11 +17,28 @@ export function repeatedCrossingGuard(check, asset, side, target, close, now, hi
         (previousTime === undefined && point.sourceAt !== start))
       complete = false;
     previousTime = point.sourceAt;
-    const sign = Math.sign(point.price - target);
+    const distance = point.price - target;
+    closest = Math.min(closest, Math.abs(distance));
+    const sign = Math.sign(distance);
     if (sign === 0) continue;
     if (previousSign && previousSign !== sign) crossings++;
     previousSign = sign;
   }
+  return {crossings, complete, closest};
+}
+
+export function repeatedCrossingGuard(check, asset, side, target, close, now, history,
+  repeatedMinimum = minimum[asset], lookbackMs = 180000) {
+  if (!check?.allowed || repeatedMinimum === undefined) return check;
+  const start = close - lookbackMs;
+  const latest = history?.at(-1);
+  if (!Number.isFinite(close) || now < start || now >= close || !Number.isFinite(target) ||
+      target <= 0 || !['yes', 'no'].includes(side) || !Number.isFinite(latest?.sourceAt) ||
+      latest.sourceAt > now || now - latest.sourceAt > 2000 || !Number.isFinite(latest.price)) {
+    return { ...check, allowed: false, reason: 'CROSSING_DATA_UNAVAILABLE' };
+  }
+
+  const {crossings, complete} = scanCrossings(history, start, target);
   const cushion = (side === 'yes' ? 1 : -1) * (latest.price - target);
   const repeatedBufferRequired = crossings >= 2 || !complete;
   const firstCrossingBufferRequired = asset === 'USDJPY' && crossings === 1 && complete;
@@ -43,4 +51,21 @@ export function repeatedCrossingGuard(check, asset, side, target, close, now, hi
     targetCrossings: crossings, crossingLookbackMs: lookbackMs, crossingHistoryComplete: complete, crossingBufferRequired: required,
     crossingMinimum: buffer, crossingSignedCushion: cushion,
     crossingWickMinimum: repeatedBufferRequired ? repeatedMinimum : undefined };
+}
+
+
+export function usdCadWickVolatilityGuard(check, target, close, history, range60) {
+  if (!check?.allowed) return check;
+  const {crossings, complete, closest} = scanCrossings(history, close - 900000, target);
+  const nearStrike = closest <= 0.0001 + 1e-9; // One USD/CAD pip.
+  const required = crossings > 0 || nearStrike || !complete;
+  const rangeAvailable = Number.isFinite(range60) && range60 >= 0;
+  const allowed = !required || (rangeAvailable && check.currentCushion + 1e-9 >= range60);
+  const reason = allowed ? check.reason : rangeAvailable
+    ? 'USDCAD_WICK_RANGE_EXCEEDS_CUSHION' : 'USDCAD_WICK_RANGE_UNAVAILABLE';
+  return {...check, allowed, reason, usdCadVolatility:{
+    crossings, nearStrike, historyComplete:complete, required,
+    closestDistance:Number.isFinite(closest) ? closest : null,
+    range60:rangeAvailable ? range60 : null,
+  }};
 }

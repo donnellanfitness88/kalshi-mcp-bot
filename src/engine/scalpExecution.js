@@ -10,7 +10,7 @@ import { metalBook, metalShrinkingCheck } from '../research/metalsObserver.js';
 import { startSession, startDay } from './riskManager.js';
 import { benchmarkFeed } from '../prices/cfBenchmarks.js';
 import { evaluateShrinkingCushion } from './shrinkingCushion.js';
-import { repeatedCrossingGuard } from './repeatedCrossingGuard.js';
+import { repeatedCrossingGuard, usdCadWickVolatilityGuard } from './repeatedCrossingGuard.js';
 import { entryCrossingBuffer } from './silverEntryBuffer.js';
 import { evaluateLateProximity } from './lateProximity.js';
 import fs from 'node:fs';
@@ -274,9 +274,10 @@ export function createScalpExecutor(deps = {}) {
     const referenceFailure = guard => ({...guard,referenceHistory,
       ...(pilot?{referenceFeed:ctx.proxy?.getDiagnostics?.(ctx.asset)??null}:{})});
     // Every late purchase must pass, including the first purchase.
-    const check = isPythLateMarket(ctx.asset) ? metalShrinkingCheck({
+    const proxy = pythLate ? ctx.proxy?.snapshot(ctx.asset,distance.target,distance.side) : null;
+    const check = pythLate ? metalShrinkingCheck({
       asset:ctx.asset,ticker:ctx.s.ticker,side:distance.side,target:distance.target,
-      proxy:ctx.proxy?.snapshot(ctx.asset,distance.target,distance.side),
+      proxy,
       history:ctx.proxy?.history?.[ctx.asset],previous:shrinkingGuards[key],
       secondsRemaining:remainingSeconds(ctx.s),requireLongRecovery,...extraOptions,
       projectedLookbackSeconds:wick && ctx.asset==='WTI' ? 20 : undefined,maxHistoryGapMs,onHistoryFailure,at:Date.now()
@@ -292,11 +293,15 @@ export function createScalpExecutor(deps = {}) {
     }
     const now = Date.now();
     const projected = entryCrossingBuffer(check, ctx.asset, remainingSeconds(ctx.s, now), now);
-    const checked = projected?.allowed && isPythLateMarket(ctx.asset)
+    const crossingChecked = projected?.allowed && pythLate
       ? repeatedCrossingGuard(projected, ctx.asset, distance.side, distance.target,
           ctx.s.marketCloseTs, now, ctx.proxy?.history?.[ctx.asset], pilot?.repeatedCrossingCushion,
           wick && ctx.asset === 'GOLD' ? 900000 : undefined)
       : projected;
+    const checked = wick && ctx.asset === 'USDCAD'
+      ? usdCadWickVolatilityGuard(crossingChecked, distance.target, ctx.s.marketCloseTs,
+          ctx.proxy?.history?.[ctx.asset], proxy?.movement?.[60]?.range)
+      : crossingChecked;
     if (!wick && checked?.allowed && ctx.asset === 'EURUSD') {
       const eurUsdLadderMinimum = 0.00013; // 1.3 pips.
       if (!Number.isFinite(checked.currentCushion) ||

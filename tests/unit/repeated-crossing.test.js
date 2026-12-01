@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { repeatedCrossingGuard } from '../../src/engine/repeatedCrossingGuard.js';
+import { repeatedCrossingGuard, usdCadWickVolatilityGuard } from '../../src/engine/repeatedCrossingGuard.js';
 
 for (const [asset, buffer] of Object.entries({EURUSD:.0003, USDJPY:.03, GOLD:4, SILVER:.1})) {
   for (const [side, sign] of [['yes',1],['no',-1]]) {
@@ -49,4 +49,25 @@ test('full-window gold guard counts pre-entry crossings outside the last three m
   const partial = repeatedCrossingGuard(...args, history.slice(700), undefined, close);
   assert.equal(partial.crossingHistoryComplete, false);
   assert.equal(partial.allowed, false);
+});
+
+
+test('USD/CAD full-window volatility guard checks crosses, near-touches and missing data', () => {
+  const history = Array.from({length:761}, (_,i) => ({sourceAt:i*1000, price:1.40024}));
+  const check = (range, rows=history) => usdCadWickVolatilityGuard(
+    {allowed:true, reason:'SHRINK_OK', currentCushion:0.00024}, 1.4, 900000, rows, range);
+  assert.equal(check(0.00030).usdCadVolatility.required, false);
+  assert.equal(check(0.00030).allowed, true);
+
+  history[60].price = 1.40010;
+  assert.equal(check(0.00030).usdCadVolatility.nearStrike, true);
+  assert.equal(check(0.00030).reason, 'USDCAD_WICK_RANGE_EXCEEDS_CUSHION');
+  assert.equal(check(0.00024).allowed, true);
+  assert.equal(check(null).reason, 'USDCAD_WICK_RANGE_UNAVAILABLE');
+
+  history[60].price = 1.39980;
+  assert.equal(check(0.00030).usdCadVolatility.crossings, 2);
+  assert.equal(check(0.00030).allowed, false);
+  assert.equal(check(0.00030, history.slice(700)).usdCadVolatility.historyComplete, false);
+  assert.equal(check(0.00030, history.slice(700)).allowed, false);
 });

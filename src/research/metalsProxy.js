@@ -37,7 +37,7 @@ const PAPER_FEEDS = new Set(['WTI','COPPER','USDCAD',...Object.keys(EXTRA_PAPER_
 const URLS = [0,1,2].map(i=>`wss://pyth-lazer-${i}.dourolabs.app/v1/stream`);
 const HISTORY_RETENTION_MS = 310000;
 const MAX_HISTORY_POINTS = 4000;
-const GOLD_HISTORY = {retentionMs: 920000, maxPoints: 5000};
+const FULL_WINDOW_HISTORY = {retentionMs: 920000, maxPoints: 5000};
 const numeric = v => (typeof v==='number' || typeof v==='string' && v.trim()!=='') ? Number(v) : NaN;
 
 export class MetalsProxy {
@@ -91,8 +91,9 @@ export class MetalsProxy {
       // Preserve every distinct source update. One-second bucketing discarded
       // points required by the shrinking guard's 500ms checkpoint tolerance.
       history.push(point);
-      const retentionMs = asset === 'GOLD' ? GOLD_HISTORY.retentionMs : HISTORY_RETENTION_MS;
-      const maxPoints = asset === 'GOLD' ? GOLD_HISTORY.maxPoints : MAX_HISTORY_POINTS;
+      const fullWindow = asset === 'GOLD' || asset === 'USDCAD';
+      const retentionMs = fullWindow ? FULL_WINDOW_HISTORY.retentionMs : HISTORY_RETENTION_MS;
+      const maxPoints = fullWindow ? FULL_WINDOW_HISTORY.maxPoints : MAX_HISTORY_POINTS;
       this.history[asset]=history.filter(p=>sourceAt-p.sourceAt<=retentionMs).slice(-maxPoints);
     }
   }
@@ -129,7 +130,7 @@ export class MetalsProxy {
     if(!key){this.log({event:'PROXY_DISABLED',reason:'PYTH_PRO_API_KEY_NOT_SET'});return this;}
     this.stopped=false;
     this.log({event:'PROXY_STARTED',feeds:this.feeds,referenceType:'SPOT_PROXY_NOT_SETTLEMENT',
-      historyPolicy:'ALL_DISTINCT_SOURCE_UPDATES',historyRetentionMs:HISTORY_RETENTION_MS,maxHistoryPoints:MAX_HISTORY_POINTS,goldHistory:GOLD_HISTORY});
+      historyPolicy:'ALL_DISTINCT_SOURCE_UPDATES',historyRetentionMs:HISTORY_RETENTION_MS,maxHistoryPoints:MAX_HISTORY_POINTS,fullWindowHistory:FULL_WINDOW_HISTORY,fullWindowAssets:['GOLD','USDCAD']});
     URLS.forEach((url,index)=>this.connect(url,index,key));return this;
   }
   connect(url,index,key) {
