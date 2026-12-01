@@ -254,6 +254,37 @@ export function createScalpExecutor(deps = {}) {
   const getReferenceHistory = deps.getReferenceHistory ?? (asset => benchmarkFeed.getHistory(asset));
   const getBtcReferenceDiagnostics = deps.getBtcReferenceDiagnostics ?? (() => benchmarkFeed.getBtcDiagnostics?.() ?? null);
   let shrinkingGuards = {};
+  let lastEurRecoveryTicker;
+  function observeEurRecovery(ctx, side, guard, proxy, now) {
+    const s = ctx.s;
+    const seconds = remainingSeconds(s, now);
+    if (s.ticker === lastEurRecoveryTicker || seconds <= 0 || seconds > 90 ||
+        guard?.reason !== 'REPEATED_CROSSING_BUFFER' || !guard.crossingHistoryComplete ||
+        guard.targetCrossings < 2) return;
+    const minimum15 = proxy?.movement?.[15]?.minimumCushion;
+    const adverse60 = proxy?.movement?.[60]?.adverseMove;
+    if (!Number.isFinite(minimum15) || minimum15 + 1e-9 < 0.00017 ||
+        !Number.isFinite(adverse60) || guard.currentCushion + 1e-9 < adverse60 ||
+        !(guard.longRecovery?.cushionChange60 + 1e-9 >= 0.00003) ||
+        (guard.guardState?.triggeredAt != null && !(guard.longRecovery?.cushionChange15 > 1e-9))) return;
+    const quote = s.lateBook?.[side];
+    const age = now - s.lastQuoteMessageTs;
+    if (!Number.isFinite(age) || age < 0 || age > 2000 ||
+        !Number.isFinite(quote?.price) || quote.price < wickStage.minPrice || quote.price >= 1 ||
+        !Number.isFinite(quote.size) || quote.size < 1) return;
+    const ledger = lateStages[s.ticker];
+    const budget = Math.min(wickBudgetFor('EURUSD') - (ledger?.records?.[wickStage.id]?.spent ?? 0),
+      totalBudget('EURUSD') - (ledger?.spent ?? 0));
+    const count = Math.min(Math.floor(quote.size), lateStageSize(quote.price, budget, budget, s.lateFeeMultiplier));
+    const fee = lateFee(count, quote.price, s.lateFeeMultiplier);
+    if (!(count > 0 && count * (1 - quote.price) > fee)) return;
+    lastEurRecoveryTicker = s.ticker;
+    log({event:'EURUSD_RECOVERY_OBSERVED', observationOnly:true, asset:'EURUSD', ticker:s.ticker,
+      side, observedAt:now, closeAt:s.marketCloseTs, secondsRemaining:seconds, crossings:guard.targetCrossings,
+      cushion:guard.currentCushion, minimumCushion15:minimum15, adverseMove60:adverse60,
+      ask:quote.price, displayedSize:quote.size, bookAgeMs:age, modelCount:count, estimatedFee:fee,
+      estimatedCost:count * quote.price + fee});
+  }
   function shrinkingCheck(ctx, distance, stage, wick = false) {
     const stageBudget = stage.budget;
     const key = wick ? 'wick:'+ctx.asset+':'+distance.side : ctx.asset;
@@ -299,6 +330,8 @@ export function createScalpExecutor(deps = {}) {
           ctx.s.marketCloseTs, now, ctx.proxy?.history?.[ctx.asset], pilot?.repeatedCrossingCushion,
           fullWindowCrossings ? 900000 : undefined)
       : projected;
+    if (wick && ctx.asset === 'EURUSD' && !crossingChecked?.allowed)
+      observeEurRecovery(ctx, distance.side, crossingChecked, proxy, now);
     let checked = wick && (ctx.asset === 'USDCAD' || ctx.asset === 'GBPUSD')
       ? fxWickVolatilityGuard(crossingChecked, ctx.asset, distance.target, ctx.s.marketCloseTs,
           ctx.proxy?.history?.[ctx.asset], proxy?.movement?.[60]?.range)

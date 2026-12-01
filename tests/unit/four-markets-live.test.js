@@ -949,3 +949,40 @@ test('USD/JPY wick requires 1.5 pips on either side before and after account che
     }
   } finally { Date.now=clock; }
 });
+
+test('EUR/USD recovered crossings generate one paper candidate and submit no order', async () => {
+  const f = fixture({liveWick:true, selectLateStage:()=>null});
+  const ctx = f.ctx('EURUSD');
+  ctx.s.marketCloseTs = Date.now() + 80000;
+  ctx.s.yesAsk = .93;
+  ctx.s.yesBid = .92;
+  let minimum = .00016, adverse = .00022;
+  f.proxy.snapshot = asset => {
+    const now = Date.now();
+    const open = ctx.s.marketCloseTs - 900000;
+    const history = [];
+    for (let at=open; at<=now; at+=200) {
+      const cushion = at-open < 2000 ? .0002 : at-open < 4000 ? -.0001 :
+        .00020 - Math.min(60000,now-at) * 1e-9;
+      history.push({sourceAt:at,price:2000+cushion});
+    }
+    f.proxy.history[asset] = history;
+    return {status:'FRESH_PROXY', sourceAt:history.at(-1).sourceAt, price:history.at(-1).price,
+      movement:{15:{minimumCushion:minimum},60:{adverseMove:adverse}}};
+  };
+  const observations = () => f.logs.filter(e=>e.event==='EURUSD_RECOVERY_OBSERVED');
+  const tick = async () => { f.advance(); await f.executor.tick(ctx); };
+  await tick();
+  assert.equal(observations().length,0);
+  minimum = .00017;
+  await tick();
+  assert.equal(observations().length,0);
+  adverse = .00010;
+  await tick();
+  await tick();
+  assert.equal(observations().length,1,JSON.stringify(f.logs));
+  assert.equal(observations()[0].crossings,2);
+  assert.equal(observations()[0].ask,.93);
+  assert.ok(observations()[0].modelCount>0);
+  assert.equal(f.requests.length,0);
+});

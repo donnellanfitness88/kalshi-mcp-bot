@@ -119,7 +119,7 @@ export class MetalsProxy {
       const points=first?history.filter(p=>p.sourceAt>=first.sourceAt):[];
       const continuous=first && cutoff-first.sourceAt<=1500 && points.every((p,i)=>!i||p.sourceAt-points[i-1].sourceAt<=2500);
       let peakCushion = -Infinity, minimumCushion = Infinity, adverseMove = 0;
-      if (continuous && asset === 'USDJPY' && direction !== null && seconds !== 30) {
+      if (continuous && (asset === 'USDJPY' || asset === 'EURUSD') && direction !== null && seconds !== 30) {
         for (const point of points) {
           const cushion = direction * (point.price - t);
           peakCushion = Math.max(peakCushion, cushion);
