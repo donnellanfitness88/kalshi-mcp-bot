@@ -152,3 +152,28 @@ test('pilot diagnostics separate stream delay, carried-forward timestamps and mi
   assert.equal(failure.issue,'MISSING_CHECKPOINT');
   assert.equal(failure.requiredTs,now-15000);
 });
+
+test('late FX updates repair measured history without refreshing the live quote',()=>{
+  for (const [asset,id] of [['EURUSD',327],['USDJPY',340]]) {
+    let now=base;
+    const proxy=new MetalsProxy({now:()=>now});
+    const send=(offset,price,extra={})=>{
+      const frame=message(base+offset,price,{priceFeedId:id,...extra});
+      frame.subscriptionId=2;
+      proxy.ingest(frame);
+    };
+    for(let t=0;t<=12000;t+=1000){now=base+t;send(t,100);}
+    now=base+16000;send(16000,101);
+    assert.equal(proxy.snapshot(asset,100,'yes').movement[15],null);
+    send(14000,1,{marketSession:'closed'});
+    assert.equal(proxy.snapshot(asset,100,'yes').movement[15],null);
+    now+=500;send(14000,99);send(14000,1);
+    const snap=proxy.snapshot(asset,100,'yes');
+    assert.equal(snap.movement[15].range,2);
+    assert.equal(snap.price,101);
+    assert.equal(snap.ageMs,500);
+    now+=30000;send(13000,1);
+    assert.equal(proxy.history[asset].some(p=>p.sourceAt===base+13000),false);
+    assert.equal(proxy.snapshot(asset,100,'yes').status,'UNAVAILABLE_OR_STALE');
+  }
+});

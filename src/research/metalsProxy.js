@@ -84,13 +84,31 @@ export class MetalsProxy {
           if(rejection!=='duplicate_or_out_of_order') diagnostics.lastRejected=diagnostics.lastFrame;
         } else diagnostics.lastAccepted=timing;
       }
-      if(rejection)continue;
+      const fx = asset === 'EURUSD' || asset === 'USDJPY';
+      // Redundant streams can deliver a genuine intermediate tick after a newer quote.
+      // Only repair bracketed history. The newest quote must still pass live freshness.
+      let insertAfter = -1;
+      if (fx && !invalid && row.marketSession === 'regular' && age >= 0 && age <= 30000 &&
+          last && sourceAt < last.sourceAt && sourceAt > history[0].sourceAt) {
+        insertAfter = history.findLastIndex(p => p.sourceAt <= sourceAt);
+        if (history[insertAfter].sourceAt === sourceAt) continue;
+      }
+      if(rejection && insertAfter < 0)continue;
       const confidence=numeric(row.confidence)/10**(-exponent);
       const point={sourceAt,receivedAt:at,price,confidence:Number.isFinite(confidence)&&confidence>=0?confidence:null};
       if (!last && (Object.hasOwn(FX_PAPER_FEEDS,asset) || Object.hasOwn(EXTRA_PAPER_FEEDS,asset)))
         this.log({event:'FX_PAPER_FEED_READY',asset,sourceAt,ageMs:age});
       // Preserve every distinct source update. One-second bucketing discarded
       // points required by the shrinking guard's 500ms checkpoint tolerance.
+      if (insertAfter >= 0) {
+        const gapMs = history[insertAfter+1].sourceAt - history[insertAfter].sourceAt;
+        history.splice(insertAfter+1, 0, point);
+        if (history.length > FULL_WINDOW_HISTORY.maxPoints) history.shift();
+        if (gapMs > 2500) this.log({event:'FX_FEED_GAP_BACKFILL',asset,sourceAt,gapMs});
+        continue;
+      }
+      if (fx && last && sourceAt-last.sourceAt > 2500)
+        this.log({event:'FX_FEED_GAP',asset,sourceAt,gapMs:sourceAt-last.sourceAt});
       history.push(point);
       const fullWindow = FULL_WINDOW_ASSETS.includes(asset);
       const retentionMs = fullWindow ? FULL_WINDOW_HISTORY.retentionMs : HISTORY_RETENTION_MS;
