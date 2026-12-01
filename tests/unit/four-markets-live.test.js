@@ -547,9 +547,9 @@ test('promoted observer markets trade only wick with verified routing, cushion a
   }
 });
 
-test('copper wick enforces the half-cent cushion at entry and final recheck', async () => {
+test('copper wick enforces the 0.75-cent cushion at entry and final recheck', async () => {
   for (const [initial, final, shouldFill] of [
-    [0.0049, 0.005, false], [0.005, 0.0049, false], [0.005, 0.005, true],
+    [0.0074, 0.0075, false], [0.0075, 0.0074, false], [0.0075, 0.0075, true],
   ]) {
     const f = fixture({liveWick:true});
     f.shared.COPPER.marketCloseTs = Date.now() + 80000;
