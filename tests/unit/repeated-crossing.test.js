@@ -27,3 +27,26 @@ test('only crossings and gaps inside the final three minutes count', () => {
   history.push([122000,99],[123000,101]);
   assert.equal(check().allowed, false);
 });
+
+test('full-window gold guard counts pre-entry crossings outside the last three minutes', () => {
+  const close = 900000;
+  const now = 760000;
+  const history = Array.from({length:761}, (_,i) => ({
+    sourceAt:i*1000, price:i >= 60 && i < 120 ? 99 : 102,
+  }));
+  const args = [{allowed:true}, 'GOLD', 'yes', 100, close, now];
+  assert.equal(repeatedCrossingGuard(...args, history).allowed, true);
+
+  const full = repeatedCrossingGuard(...args, history, undefined, close);
+  assert.equal(full.targetCrossings, 2);
+  assert.equal(full.crossingHistoryComplete, true);
+  assert.equal(full.allowed, false);
+
+  history.at(-1).price = 104;
+  assert.equal(repeatedCrossingGuard(...args, history, undefined, close).allowed, true);
+
+  history.at(-1).price = 102;
+  const partial = repeatedCrossingGuard(...args, history.slice(700), undefined, close);
+  assert.equal(partial.crossingHistoryComplete, false);
+  assert.equal(partial.allowed, false);
+});

@@ -1,9 +1,9 @@
 const minimum = { EURUSD: 0.00030, USDJPY: 0.030, GOLD: 4, SILVER: 0.10 };
 
 export function repeatedCrossingGuard(check, asset, side, target, close, now, history,
-  repeatedMinimum = minimum[asset]) {
+  repeatedMinimum = minimum[asset], lookbackMs = 180000) {
   if (!check?.allowed || repeatedMinimum === undefined) return check;
-  const start = close - 180000;
+  const start = close - lookbackMs;
   const latest = history?.at(-1);
   if (!Number.isFinite(close) || now < start || now >= close || !Number.isFinite(target) ||
       target <= 0 || !['yes', 'no'].includes(side) || !Number.isFinite(latest?.sourceAt) ||
@@ -40,7 +40,7 @@ export function repeatedCrossingGuard(check, asset, side, target, close, now, hi
   const allowed = !required || cushion + tolerance >= buffer;
   const blockedReason = firstCrossingBufferRequired ? 'FIRST_CROSSING_BUFFER' : 'REPEATED_CROSSING_BUFFER';
   return { ...check, allowed, reason: allowed ? check.reason : blockedReason,
-    targetCrossings: crossings, crossingHistoryComplete: complete, crossingBufferRequired: required,
+    targetCrossings: crossings, crossingLookbackMs: lookbackMs, crossingHistoryComplete: complete, crossingBufferRequired: required,
     crossingMinimum: buffer, crossingSignedCushion: cushion,
     crossingWickMinimum: repeatedBufferRequired ? repeatedMinimum : undefined };
 }

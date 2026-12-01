@@ -36,11 +36,11 @@ test('15/30/60-second movements require complete elapsed history and reject gaps
   for(const s of [15,30,60]){assert.equal(m[s].priceChange,s);assert.equal(m[s].range,s);assert.equal(m[s].cushionChange,-s);}
   now+=10000;p.ingest(message(now,3861));assert.equal(p.snapshot('GOLD',3800,'yes').movement[15],null);
 });
-test('source history stays bounded, and silver uses its own feed',()=>{
+test('gold retains a complete market window, and silver uses its own feed',()=>{
   let now=base;const p=new MetalsProxy({now:()=>now});
-  for(let i=0;i<2000;i++){now=base+i*200;p.ingest(message(now,3801));}
-  assert.equal(p.history.GOLD.length,1551);
-  assert.equal(now-p.history.GOLD[0].sourceAt,310000);
+  for(let i=0;i<5000;i++){now=base+i*200;p.ingest(message(now,3801));}
+  assert.equal(p.history.GOLD.length,4601);
+  assert.equal(now-p.history.GOLD[0].sourceAt,920000);
   assert.equal(p.snapshot('SILVER',50,'yes').price,null);
   p.ingest(message(now,51,{priceFeedId:345}));assert.equal(p.snapshot('SILVER',50,'yes').estimatedCushion,1);
 });

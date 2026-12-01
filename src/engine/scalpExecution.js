@@ -294,7 +294,8 @@ export function createScalpExecutor(deps = {}) {
     const projected = entryCrossingBuffer(check, ctx.asset, remainingSeconds(ctx.s, now), now);
     const checked = projected?.allowed && isPythLateMarket(ctx.asset)
       ? repeatedCrossingGuard(projected, ctx.asset, distance.side, distance.target,
-          ctx.s.marketCloseTs, now, ctx.proxy?.history?.[ctx.asset], pilot?.repeatedCrossingCushion)
+          ctx.s.marketCloseTs, now, ctx.proxy?.history?.[ctx.asset], pilot?.repeatedCrossingCushion,
+          wick && ctx.asset === 'GOLD' ? 900000 : undefined)
       : projected;
     if (!wick && checked?.allowed && ctx.asset === 'EURUSD') {
       const eurUsdLadderMinimum = 0.00013; // 1.3 pips.
@@ -923,8 +924,7 @@ export function createScalpExecutor(deps = {}) {
       const beforeEntryCutoff = seconds > (pilot ? PILOT_WICK_CUTOFF_SECONDS : 0);
       if (!beforeEntryCutoff) return false;
       if (asset === 'WTI' || asset === 'BRENT') return seconds <= 90;
-      if (asset === 'GOLD') return seconds <= 120;
-      if (asset === 'SILVER' || asset === 'USDCAD') return seconds <= 150;
+      if (asset === 'GOLD' || asset === 'SILVER' || asset === 'USDCAD') return seconds <= 150;
       return seconds < 180;
     };
     if (wick && (!wickAsset(asset) || !wickWindowOpen() || !originalTicker ||
