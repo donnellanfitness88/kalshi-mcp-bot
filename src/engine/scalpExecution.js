@@ -324,11 +324,11 @@ export function createScalpExecutor(deps = {}) {
     }
     const now = Date.now();
     const projected = entryCrossingBuffer(check, ctx.asset, remainingSeconds(ctx.s, now), now);
-    const fullWindowCrossings = ['USDJPY', 'EURUSD', 'GOLD', 'SILVER'].includes(ctx.asset);
+    const crossingLookbackMs = { USDJPY: 450000, EURUSD: 450000, GOLD: 900000, SILVER: 900000 }[ctx.asset];
     const crossingChecked = projected?.allowed && pythLate
       ? repeatedCrossingGuard(projected, ctx.asset, distance.side, distance.target,
           ctx.s.marketCloseTs, now, ctx.proxy?.history?.[ctx.asset], pilot?.repeatedCrossingCushion,
-          fullWindowCrossings ? 900000 : undefined)
+          crossingLookbackMs)
       : projected;
     if (wick && ctx.asset === 'EURUSD' && !crossingChecked?.allowed)
       observeEurRecovery(ctx, distance.side, crossingChecked, proxy, now);

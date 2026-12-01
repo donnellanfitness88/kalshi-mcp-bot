@@ -907,7 +907,7 @@ test('USD/JPY wick requires 1.5 pips on either side before and after account che
   Date.now=()=>now;
   try {
     for(const side of ['yes','no']) {
-      for(const [initial, final, expected, earlyCrossings, blockReason] of [[.014,.014,0],[.015,.015,1],[.016,.014,0],[.015,.015,0,true],[.015,.015,0,false,'USDJPY_CUSHION_HOLD_UNCONFIRMED'],[.015,.015,0,false,'USDJPY_ADVERSE_MOVE_EXCEEDS_CUSHION']]) {
+      for(const [initial, final, expected, earlyCrossings, blockReason] of [[.014,.014,0],[.015,.015,1],[.016,.014,0],[.015,.015,1,'outside'],[.015,.015,0,'inside'],[.015,.015,0,false,'USDJPY_CUSHION_HOLD_UNCONFIRMED'],[.015,.015,0,false,'USDJPY_ADVERSE_MOVE_EXCEEDS_CUSHION']]) {
         const f=fixture({liveWick:true,selectLateStage:()=>null}), ctx=f.ctx('USDJPY');
         ctx.s.yesAsk = side === 'yes' ? 0.92 : 0.09;
         ctx.s.yesBid = side === 'yes' ? 0.91 : 0.08;
@@ -918,7 +918,7 @@ test('USD/JPY wick requires 1.5 pips on either side before and after account che
           const sign=side==='yes'?1:-1;
           const history=Array.from({length:3801},(_,i)=>({
             sourceAt:now-760000+i*200,
-            price:2000+sign*((earlyCrossings && i >= 500 && i < 900 ? -.005 : cushion-(3800-i)*.000002)),
+            price:2000+sign*(((earlyCrossings === 'outside' && i >= 500 && i < 900 || earlyCrossings === 'inside' && i >= 2950 && i < 3000) ? -.005 : cushion-(3800-i)*.000002)),
           }));
           f.proxy.history[asset]=history;
           return {status:'FRESH_PROXY',sourceAt:now,price:history.at(-1).price,movement:{
@@ -934,7 +934,7 @@ test('USD/JPY wick requires 1.5 pips on either side before and after account che
         };
         await f.executor.tick(ctx);
         assert.equal(f.requests.length,expected,JSON.stringify(f.logs));
-        if (earlyCrossings) {
+        if (earlyCrossings === 'inside') {
           const blocked = f.logs.find(e => e.reason === 'REPEATED_CROSSING_BUFFER');
           assert.equal(blocked?.shrinkingGuard.targetCrossings, 2);
           assert.equal(blocked?.shrinkingGuard.crossingHistoryComplete, true);
@@ -959,7 +959,7 @@ test('EUR/USD recovered crossings generate one paper candidate and submit no ord
   let minimum = .00016, adverse = .00022;
   f.proxy.snapshot = asset => {
     const now = Date.now();
-    const open = ctx.s.marketCloseTs - 900000;
+    const open = ctx.s.marketCloseTs - 450000;
     const history = [];
     for (let at=open; at<=now; at+=200) {
       const cushion = at-open < 2000 ? .0002 : at-open < 4000 ? -.0001 :
