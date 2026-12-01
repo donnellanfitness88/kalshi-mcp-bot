@@ -70,3 +70,30 @@ export function fxWickVolatilityGuard(check, asset, target, close, history, rang
     range60:rangeAvailable ? range60 : null,
   }};
 }
+
+export function fallingNinetyVolatilityGuard(history, target, close, cushion, range60, nearStrikeDistance) {
+  const {crossings, complete, closest} = scanCrossings(history ?? [], close - 900000, target);
+  const historyComplete = complete && Number.isFinite(closest);
+  const nearStrike = closest <= nearStrikeDistance + 1e-9;
+  const rangeRequired = crossings > 0 || nearStrike;
+  const rangeAvailable = Number.isFinite(range60) && range60 >= 0;
+  const reason = !historyComplete ? 'FALLING_90_CROSSING_HISTORY_INCOMPLETE'
+    : rangeRequired && !rangeAvailable ? 'FALLING_90_RANGE_UNAVAILABLE'
+    : rangeRequired && cushion + 1e-9 < range60 ? 'FALLING_90_RANGE_EXCEEDS_CUSHION'
+    : null;
+  return {allowed: reason === null, reason, crossings, nearStrike, historyComplete,
+    range60: rangeAvailable ? range60 : null, cushion};
+}
+
+export function usdJpyVolatilityGuard(check, movement, minimumCushion, requireHold) {
+  if (!check?.allowed) return check;
+  const adverseMove15 = movement?.[15]?.adverseMove;
+  const adverseMove60 = movement?.[60]?.adverseMove;
+  const minimumCushion15 = movement?.[15]?.minimumCushion;
+  const reason = ![adverseMove15, adverseMove60].every(Number.isFinite) ? 'USDJPY_ADVERSE_MOVE_UNAVAILABLE'
+    : Math.max(adverseMove15, adverseMove60) > check.currentCushion + 1e-9 ? 'USDJPY_ADVERSE_MOVE_EXCEEDS_CUSHION'
+    : requireHold && (!Number.isFinite(minimumCushion15) || minimumCushion15 + 1e-9 < minimumCushion)
+      ? 'USDJPY_CUSHION_HOLD_UNCONFIRMED' : null;
+  return {...check, allowed: reason === null, reason: reason ?? check.reason,
+    usdJpyVolatility: {adverseMove15, adverseMove60, minimumCushion15, minimumCushion, requiredHoldSeconds: requireHold ? 15 : 0}};
+}

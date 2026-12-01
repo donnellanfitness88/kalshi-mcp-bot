@@ -65,7 +65,7 @@ test('every tier uses the requested fee-inclusive incremental budget',async()=>{
 });
 test('new markets never use BTC fixed distance: small positive proxy cushion qualifies',async()=>{
   const f=fixture();f.proxy.snapshot=asset=>{
-    const at=Date.now();f.proxy.history[asset]=Array.from({length:1551},(_,i)=>({sourceAt:at-310000+i*200,price:2000.0001}));
+    const at=Date.now();f.proxy.history[asset]=Array.from({length:4001},(_,i)=>({sourceAt:at-800000+i*200,price:2000.0001}));
     return {status:'FRESH_PROXY',sourceAt:at,price:2000.0001};};
   await f.executor.tick(f.ctx('GOLD'));assert.equal(f.requests.length,1,JSON.stringify(f.logs));
 });
@@ -157,7 +157,7 @@ test('displayed liquidity limits actual requests and a price change during accou
 test('NO entry uses NO-side cushion and YES-book ask order conversion',async()=>{
   const f=fixture();f.shared.USDJPY.yesAsk=.11;f.shared.USDJPY.yesBid=.10;
   f.proxy.snapshot=asset=>{const at=Date.now();f.proxy.history[asset]=Array.from({length:151},(_,i)=>({sourceAt:at-30000+i*200,price:1990}));
-    return {status:'FRESH_PROXY',sourceAt:at,price:1990};};
+    return {status:'FRESH_PROXY',sourceAt:at,price:1990,movement:{15:{adverseMove:0},60:{adverseMove:0}}};};
   await f.executor.tick(f.ctx('USDJPY'));
   assert.equal(f.requests.length,1,JSON.stringify(f.logs));
   assert.equal(f.requests[0].side,'ask');assert.equal(f.requests[0].price,'0.1000');
@@ -365,9 +365,9 @@ test('large-stage warning persists across restart then resumes after full trend 
     blocked:true,triggeredAt:Date.now()-30000,triggerReason:'SHRINK_RAPID_APPROACH'}};
   f.executor.restore(JSON.parse(JSON.stringify(snap)));
   let recovering=false;
-  f.proxy.snapshot=asset=>{const at=Date.now();f.proxy.history[asset]=Array.from({length:1551},(_,i)=>{
-    const sec=Math.max(0,i*.2-250),cushion=recovering?2:sec<=45?4-sec*3/45:sec<58?1+(sec-45)/13:2;
-    return {sourceAt:at-310000+i*200,price:2000+cushion};});
+  f.proxy.snapshot=asset=>{const at=Date.now();f.proxy.history[asset]=Array.from({length:4101},(_,i)=>{
+    const sec=Math.max(0,i*.2-760),cushion=recovering?2:sec<=45?4-sec*3/45:sec<58?1+(sec-45)/13:2;
+    return {sourceAt:at-820000+i*200,price:2000+cushion};});
     return {status:'FRESH_PROXY',sourceAt:at,price:2002};};
   await f.executor.tick(f.ctx('GOLD'));assert.equal(f.requests.length,0);
   f.executor.restore(JSON.parse(JSON.stringify(f.executor.snapshot())));
@@ -614,10 +614,15 @@ test('live order book aborts at its freshness deadline and records why',async()=
 test('falling 90-cent live entries use the 300 budget, recheck reference and do not stack',async()=>{
   const setup=(asset='WTI',options={})=>{
     const f=fixture(options),s=f.shared[asset];
-    s.marketCloseTs=Date.now()+480000;
+    s.marketCloseTs=Date.now()+280000;
+    const open = s.marketCloseTs - 900000;
+    const now = Date.now();
+    f.proxy.history[asset] = Array.from({length: Math.floor((now - open) / 1000) + 1}, (_, i) => ({
+      sourceAt: open + i * 1000, price: i === 10 ? 1999.99 : 2000.06,
+    }));
     let calls=0;
     f.proxy.snapshot=()=>({status:'FRESH_PROXY',estimatedCushion:.06,
-      movement:{15:{cushionChange:.01},60:{cushionChange:++calls===2&&options.fallLate?-.001:.001}}});
+      movement:{15:{cushionChange:.01},60:{cushionChange:++calls===2&&options.fallLate?-.001:.001,range:calls===2&&options.rangeLate ? .08 : .04}}});
     f.api.placeOrder=async body=>{
       f.requests.push(body);
       return {order_id:'n90',fill_count:options.zeroFill?'0.00':body.count,remaining_count:'0.00',
@@ -640,6 +645,10 @@ test('falling 90-cent live entries use the 300 budget, recheck reference and do 
   const blocked=setup('WTI',{fallLate:true});
   await blocked.f.executor.tick(blocked.ctx);
   assert.equal(blocked.f.requests.length,0);
+  const volatile=setup('WTI',{rangeLate:true});
+  await volatile.f.executor.tick(volatile.ctx);
+  assert.equal(volatile.f.requests.length,0);
+  assert.ok(volatile.f.logs.some(e=>e.reason==='FALLING_90_RANGE_EXCEEDS_CUSHION' && e.volatility.crossings===2));
   const zero=setup('COPPER',{zeroFill:true});
   await zero.f.executor.tick(zero.ctx);
   zero.f.executor.restore(zero.f.saved());
@@ -898,7 +907,7 @@ test('USD/JPY wick requires 1.5 pips on either side before and after account che
   Date.now=()=>now;
   try {
     for(const side of ['yes','no']) {
-      for(const [initial, final, expected] of [[.014,.014,0],[.015,.015,1],[.016,.014,0]]) {
+      for(const [initial, final, expected, earlyCrossings, blockReason] of [[.014,.014,0],[.015,.015,1],[.016,.014,0],[.015,.015,0,true],[.015,.015,0,false,'USDJPY_CUSHION_HOLD_UNCONFIRMED'],[.015,.015,0,false,'USDJPY_ADVERSE_MOVE_EXCEEDS_CUSHION']]) {
         const f=fixture({liveWick:true,selectLateStage:()=>null}), ctx=f.ctx('USDJPY');
         ctx.s.yesAsk = side === 'yes' ? 0.92 : 0.09;
         ctx.s.yesBid = side === 'yes' ? 0.91 : 0.08;
@@ -907,12 +916,16 @@ test('USD/JPY wick requires 1.5 pips on either side before and after account che
         let cushion=initial;
         f.proxy.snapshot=asset=>{
           const sign=side==='yes'?1:-1;
-          const history=Array.from({length:1001},(_,i)=>({
-            sourceAt:now-200000+i*200,
-            price:2000+sign*(cushion-(1000-i)*.000005),
+          const history=Array.from({length:3801},(_,i)=>({
+            sourceAt:now-760000+i*200,
+            price:2000+sign*((earlyCrossings && i >= 500 && i < 900 ? -.005 : cushion-(3800-i)*.000002)),
           }));
           f.proxy.history[asset]=history;
-          return {status:'FRESH_PROXY',sourceAt:now,price:history.at(-1).price};
+          return {status:'FRESH_PROXY',sourceAt:now,price:history.at(-1).price,movement:{
+            15:{minimumCushion:blockReason==='USDJPY_CUSHION_HOLD_UNCONFIRMED' ? .014 : cushion,
+              adverseMove:0},
+            60:{adverseMove:blockReason==='USDJPY_ADVERSE_MOVE_EXCEEDS_CUSHION' ? .016 : 0},
+          }};
         };
         const refresh=ctx.refreshQuote;
         ctx.refreshQuote=async phase=>{
@@ -921,7 +934,13 @@ test('USD/JPY wick requires 1.5 pips on either side before and after account che
         };
         await f.executor.tick(ctx);
         assert.equal(f.requests.length,expected,JSON.stringify(f.logs));
-        if(!expected) {
+        if (earlyCrossings) {
+          const blocked = f.logs.find(e => e.reason === 'REPEATED_CROSSING_BUFFER');
+          assert.equal(blocked?.shrinkingGuard.targetCrossings, 2);
+          assert.equal(blocked?.shrinkingGuard.crossingHistoryComplete, true);
+        } else if (blockReason) {
+          assert.ok(f.logs.some(e=>e.reason===blockReason));
+        } else if(!expected) {
           const blocked=f.logs.find(e=>e.reason==='USDJPY_WICK_CUSHION_TOO_SMALL');
           assert.equal(blocked?.shrinkingGuard.minimumCushion,.015);
           assert.equal(blocked?.shrinkingGuard.targetCrossings,0);

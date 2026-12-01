@@ -37,7 +37,7 @@ const PAPER_FEEDS = new Set(['WTI','COPPER','USDCAD',...Object.keys(EXTRA_PAPER_
 const URLS = [0,1,2].map(i=>`wss://pyth-lazer-${i}.dourolabs.app/v1/stream`);
 const HISTORY_RETENTION_MS = 310000;
 const MAX_HISTORY_POINTS = 4000;
-const FULL_WINDOW_ASSETS = ['GOLD', 'USDCAD', 'GBPUSD'];
+const FULL_WINDOW_ASSETS = ['GOLD', 'USDCAD', 'GBPUSD', 'USDJPY', 'EURUSD', 'SILVER', 'WTI', 'COPPER'];
 const FULL_WINDOW_HISTORY = {retentionMs: 920000, maxPoints: 5000};
 const numeric = v => (typeof v==='number' || typeof v==='string' && v.trim()!=='') ? Number(v) : NaN;
 
@@ -118,9 +118,19 @@ export class MetalsProxy {
       const first=history.findLast(p=>p.sourceAt<=cutoff);
       const points=first?history.filter(p=>p.sourceAt>=first.sourceAt):[];
       const continuous=first && cutoff-first.sourceAt<=1500 && points.every((p,i)=>!i||p.sourceAt-points[i-1].sourceAt<=2500);
+      let peakCushion = -Infinity, minimumCushion = Infinity, adverseMove = 0;
+      if (continuous && asset === 'USDJPY' && direction !== null && seconds !== 30) {
+        for (const point of points) {
+          const cushion = direction * (point.price - t);
+          peakCushion = Math.max(peakCushion, cushion);
+          minimumCushion = Math.min(minimumCushion, cushion);
+          adverseMove = Math.max(adverseMove, peakCushion - cushion);
+        }
+      }
       movement[seconds]=continuous?{elapsedSeconds:(last.sourceAt-first.sourceAt)/1000,
         priceChange:last.price-first.price,range:Math.max(...points.map(p=>p.price))-Math.min(...points.map(p=>p.price)),
-        cushionChange:direction===null?null:direction*(last.price-first.price)}:null;
+        cushionChange:direction===null?null:direction*(last.price-first.price),
+        ...(Number.isFinite(minimumCushion) ? {minimumCushion, adverseMove} : {})}:null;
     }
     const estimatedCushion=direction!==null && Number.isFinite(t)&&t>0?direction*(last.price-t):null;
     return {...meta,status:'FRESH_PROXY',price:last.price,sourceAt:last.sourceAt,ageMs:at-last.sourceAt,
