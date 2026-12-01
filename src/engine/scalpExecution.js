@@ -10,7 +10,7 @@ import { metalBook, metalShrinkingCheck } from '../research/metalsObserver.js';
 import { startSession, startDay } from './riskManager.js';
 import { benchmarkFeed } from '../prices/cfBenchmarks.js';
 import { evaluateShrinkingCushion } from './shrinkingCushion.js';
-import { repeatedCrossingGuard, usdCadWickVolatilityGuard } from './repeatedCrossingGuard.js';
+import { repeatedCrossingGuard, fxWickVolatilityGuard } from './repeatedCrossingGuard.js';
 import { entryCrossingBuffer } from './silverEntryBuffer.js';
 import { evaluateLateProximity } from './lateProximity.js';
 import fs from 'node:fs';
@@ -298,8 +298,8 @@ export function createScalpExecutor(deps = {}) {
           ctx.s.marketCloseTs, now, ctx.proxy?.history?.[ctx.asset], pilot?.repeatedCrossingCushion,
           wick && ctx.asset === 'GOLD' ? 900000 : undefined)
       : projected;
-    const checked = wick && ctx.asset === 'USDCAD'
-      ? usdCadWickVolatilityGuard(crossingChecked, distance.target, ctx.s.marketCloseTs,
+    const checked = wick && (ctx.asset === 'USDCAD' || ctx.asset === 'GBPUSD')
+      ? fxWickVolatilityGuard(crossingChecked, ctx.asset, distance.target, ctx.s.marketCloseTs,
           ctx.proxy?.history?.[ctx.asset], proxy?.movement?.[60]?.range)
       : crossingChecked;
     if (!wick && checked?.allowed && ctx.asset === 'EURUSD') {

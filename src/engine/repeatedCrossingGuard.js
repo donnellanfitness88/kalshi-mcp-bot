@@ -54,16 +54,17 @@ export function repeatedCrossingGuard(check, asset, side, target, close, now, hi
 }
 
 
-export function usdCadWickVolatilityGuard(check, target, close, history, range60) {
+export function fxWickVolatilityGuard(check, asset, target, close, history, range60) {
   if (!check?.allowed) return check;
   const {crossings, complete, closest} = scanCrossings(history, close - 900000, target);
-  const nearStrike = closest <= 0.0001 + 1e-9; // One USD/CAD pip.
+  const nearStrike = closest <= 0.0001 + 1e-9; // One pip for USD/CAD and GBP/USD.
   const required = crossings > 0 || nearStrike || !complete;
   const rangeAvailable = Number.isFinite(range60) && range60 >= 0;
   const allowed = !required || (rangeAvailable && check.currentCushion + 1e-9 >= range60);
   const reason = allowed ? check.reason : rangeAvailable
-    ? 'USDCAD_WICK_RANGE_EXCEEDS_CUSHION' : 'USDCAD_WICK_RANGE_UNAVAILABLE';
-  return {...check, allowed, reason, usdCadVolatility:{
+    ? `${asset}_WICK_RANGE_EXCEEDS_CUSHION` : `${asset}_WICK_RANGE_UNAVAILABLE`;
+  const diagnostics = asset === 'USDCAD' ? 'usdCadVolatility' : 'gbpUsdVolatility';
+  return {...check, allowed, reason, [diagnostics]:{
     crossings, nearStrike, historyComplete:complete, required,
     closestDistance:Number.isFinite(closest) ? closest : null,
     range60:rangeAvailable ? range60 : null,

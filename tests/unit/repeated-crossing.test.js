@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { repeatedCrossingGuard, usdCadWickVolatilityGuard } from '../../src/engine/repeatedCrossingGuard.js';
+import { repeatedCrossingGuard, fxWickVolatilityGuard } from '../../src/engine/repeatedCrossingGuard.js';
 
 for (const [asset, buffer] of Object.entries({EURUSD:.0003, USDJPY:.03, GOLD:4, SILVER:.1})) {
   for (const [side, sign] of [['yes',1],['no',-1]]) {
@@ -54,8 +54,8 @@ test('full-window gold guard counts pre-entry crossings outside the last three m
 
 test('USD/CAD full-window volatility guard checks crosses, near-touches and missing data', () => {
   const history = Array.from({length:761}, (_,i) => ({sourceAt:i*1000, price:1.40024}));
-  const check = (range, rows=history) => usdCadWickVolatilityGuard(
-    {allowed:true, reason:'SHRINK_OK', currentCushion:0.00024}, 1.4, 900000, rows, range);
+  const check = (range, rows=history) => fxWickVolatilityGuard(
+    {allowed:true, reason:'SHRINK_OK', currentCushion:0.00024}, 'USDCAD', 1.4, 900000, rows, range);
   assert.equal(check(0.00030).usdCadVolatility.required, false);
   assert.equal(check(0.00030).allowed, true);
 
@@ -70,4 +70,18 @@ test('USD/CAD full-window volatility guard checks crosses, near-touches and miss
   assert.equal(check(0.00030).allowed, false);
   assert.equal(check(0.00030, history.slice(700)).usdCadVolatility.historyComplete, false);
   assert.equal(check(0.00030, history.slice(700)).allowed, false);
+});
+
+
+test('GBP/USD full-window volatility guard compares the 60-second range to the cushion', () => {
+  const history = Array.from({length:761}, (_,i) => ({
+    sourceAt:i*1000, price:i === 60 ? 1.3038 : 1.3035,
+  }));
+  const check = range => fxWickVolatilityGuard(
+    {allowed:true, reason:'SHRINK_OK', currentCushion:0.00021},
+    'GBPUSD', 1.30371, 900000, history, range);
+  assert.equal(check(0.00025).gbpUsdVolatility.crossings, 2);
+  assert.equal(check(0.00025).reason, 'GBPUSD_WICK_RANGE_EXCEEDS_CUSHION');
+  assert.equal(check(0.00021).allowed, true);
+  assert.equal(check(null).reason, 'GBPUSD_WICK_RANGE_UNAVAILABLE');
 });
