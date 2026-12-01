@@ -547,6 +547,32 @@ test('promoted observer markets trade only wick with verified routing, cushion a
   }
 });
 
+test('copper wick enforces the half-cent cushion at entry and final recheck', async () => {
+  for (const [initial, final, shouldFill] of [
+    [0.0049, 0.005, false], [0.005, 0.0049, false], [0.005, 0.005, true],
+  ]) {
+    const f = fixture({liveWick:true});
+    f.shared.COPPER.marketCloseTs = Date.now() + 80000;
+    let checks = 0;
+    f.proxy.snapshot = asset => {
+      const now = Date.now();
+      const cushion = checks++ === 0 ? initial : final;
+      const price = 2000 + cushion;
+      f.proxy.history[asset] = Array.from({length:901}, (_, i) => ({
+        sourceAt:now - (900 - i)*200,
+        price:price - 0.0012 * Math.min(1, Math.max(0, (825 - i)/225)),
+      }));
+      return {status:'FRESH_PROXY',sourceAt:now,price};
+    };
+    await f.executor.tick(f.ctx('COPPER'));
+    assert.equal(f.requests.length, Number(shouldFill), JSON.stringify(f.logs));
+    if (!shouldFill) {
+      assert.ok(f.logs.some(event => event.reason === 'PILOT_WICK_CUSHION_TOO_SMALL'),
+        JSON.stringify(f.logs));
+    }
+  }
+});
+
 test('wick requires contiguous history and never submits from a quote alone', async () => {
   const f=fixture({liveWick:true,selectLateStage:()=>null});
   await f.executor.tick(f.ctx('GOLD'));
