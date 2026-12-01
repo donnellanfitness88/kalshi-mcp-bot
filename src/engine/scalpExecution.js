@@ -3,14 +3,14 @@ import { CRYPTO_WICK_TIERS, isCryptoWick, cryptoWickEnabled, cryptoWickTier } fr
 import { contractQuantity, quantityUnits, addQuantity, subtractQuantity } from '../kalshi/quantity.js';
 import crypto from 'node:crypto';
 import { MANAGED_ASSETS, isPythLateMarket, fourMarketsEnabled, exchangeForAsset, LIVE_LATE_MARKETS,
-  isFxWick, isWickOnly, OBSERVER_WICK_MARKETS, isPilotWick, pilotWickEnabled, PILOT_WICK_MARKETS, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS,
+  isWickOnly, isPilotWick, pilotWickEnabled, PILOT_WICK_MARKETS, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS,
   FALLING_NINETY_BUDGET, fallingNinetyEnabled, PYTH_LIVE_MAX_HISTORY_GAP_MS } from './lateMarkets.js';
 import { wickMetrics } from '../research/btcWickStudy.js';
 import { metalBook, metalShrinkingCheck } from '../research/metalsObserver.js';
 import { startSession, startDay } from './riskManager.js';
 import { benchmarkFeed } from '../prices/cfBenchmarks.js';
 import { evaluateShrinkingCushion } from './shrinkingCushion.js';
-import { repeatedCrossingGuard, fxWickVolatilityGuard, fallingNinetyVolatilityGuard, usdJpyVolatilityGuard } from './repeatedCrossingGuard.js';
+import { repeatedCrossingGuard } from './repeatedCrossingGuard.js';
 import { entryCrossingBuffer } from './silverEntryBuffer.js';
 import { evaluateLateProximity } from './lateProximity.js';
 import fs from 'node:fs';
@@ -47,7 +47,6 @@ const btcChartSetupWindowMs = 90000;
 const btcChartMaxReferenceGapMs = 1500;
 const btcChartMinEntryPrice = 0.05;
 const wickStage = Object.freeze({id:'wick_5s',minPrice:0.90});
-const metalCushionFloors = Object.freeze({GOLD:1.50,SILVER:0.05});
 const fallingNinetyStage = Object.freeze({id:'falling_90_cushion_trend',budget:FALLING_NINETY_BUDGET});
 const wickAsset = asset => asset==='BTC' || isPythLateMarket(asset) || isCryptoWick(asset);
 const wickBudgetFor = asset => {
@@ -56,7 +55,7 @@ const wickBudgetFor = asset => {
   return isCryptoWick(asset) ? CRYPTO_WICK_TIERS[0].budget : 200;
 };
 const hasIndependentRisk = asset => isPythLateMarket(asset) || isCryptoWick(asset);
-const totalBudget = asset => (isCryptoWick(asset) || isPilotWick(asset) || isWickOnly(asset) ? 0 : lateBudgetFor(asset)) + (wickAsset(asset) ? wickBudgetFor(asset) : 0);
+const totalBudget = asset => (isCryptoWick(asset) || isPilotWick(asset) ? 0 : lateBudgetFor(asset)) + (wickAsset(asset) ? wickBudgetFor(asset) : 0);
 const journalPath = path.join(process.env.SCALP_STATE_DIR ?? fileURLToPath(new URL('../../data/', import.meta.url)), 'scalp_execution.json');
 function saveJournal(value) {
   fs.mkdirSync(path.dirname(journalPath), { recursive: true });
@@ -177,7 +176,7 @@ export function lateStage(seconds, asset = 'BTC', ledger = null) {
     .findLast(stage => seconds < stage.maxSeconds) ?? null;
 }
 export function productionLateStage(seconds, asset, ledger) {
-  if (isPilotWick(asset) || isWickOnly(asset)) return null;
+  if (isPilotWick(asset)) return null;
   if ((asset === 'BTC' || isPythLateMarket(asset)) && seconds >= 60) return null;
   return lateStage(seconds, asset, ledger);
 }
@@ -254,49 +253,10 @@ export function createScalpExecutor(deps = {}) {
   const getReferenceHistory = deps.getReferenceHistory ?? (asset => benchmarkFeed.getHistory(asset));
   const getBtcReferenceDiagnostics = deps.getBtcReferenceDiagnostics ?? (() => benchmarkFeed.getBtcDiagnostics?.() ?? null);
   let shrinkingGuards = {};
-  let lastEurRecoveryTicker;
-  function observeEurRecovery(ctx, side, guard, proxy, now) {
-    const s = ctx.s;
-    const seconds = remainingSeconds(s, now);
-    if (s.ticker === lastEurRecoveryTicker || seconds <= 0 || seconds > 90 ||
-        guard?.reason !== 'REPEATED_CROSSING_BUFFER' || !guard.crossingHistoryComplete ||
-        guard.targetCrossings < 2) return;
-    const minimum15 = proxy?.movement?.[15]?.minimumCushion;
-    const adverse60 = proxy?.movement?.[60]?.adverseMove;
-    if (!Number.isFinite(minimum15) || minimum15 + 1e-9 < 0.00017 ||
-        !Number.isFinite(adverse60) || guard.currentCushion + 1e-9 < adverse60 ||
-        !(guard.longRecovery?.cushionChange60 + 1e-9 >= 0.00003) ||
-        (guard.guardState?.triggeredAt != null && !(guard.longRecovery?.cushionChange15 > 1e-9))) return;
-    const quote = s.lateBook?.[side];
-    const age = now - s.lastQuoteMessageTs;
-    if (!Number.isFinite(age) || age < 0 || age > 2000 ||
-        !Number.isFinite(quote?.price) || quote.price < wickStage.minPrice || quote.price >= 1 ||
-        !Number.isFinite(quote.size) || quote.size < 1) return;
-    const ledger = lateStages[s.ticker];
-    const budget = Math.min(wickBudgetFor('EURUSD') - (ledger?.records?.[wickStage.id]?.spent ?? 0),
-      totalBudget('EURUSD') - (ledger?.spent ?? 0));
-    const count = Math.min(Math.floor(quote.size), lateStageSize(quote.price, budget, budget, s.lateFeeMultiplier));
-    const fee = lateFee(count, quote.price, s.lateFeeMultiplier);
-    if (!(count > 0 && count * (1 - quote.price) > fee)) return;
-    lastEurRecoveryTicker = s.ticker;
-    log({event:'EURUSD_RECOVERY_OBSERVED', observationOnly:true, asset:'EURUSD', ticker:s.ticker,
-      side, observedAt:now, closeAt:s.marketCloseTs, secondsRemaining:seconds, crossings:guard.targetCrossings,
-      cushion:guard.currentCushion, minimumCushion15:minimum15, adverseMove60:adverse60,
-      ask:quote.price, displayedSize:quote.size, bookAgeMs:age, modelCount:count, estimatedFee:fee,
-      estimatedCost:count * quote.price + fee});
-  }
-  function shrinkingCheck(ctx, distance, stage, wick = false) {
-    const stageBudget = stage.budget;
+  function shrinkingCheck(ctx, distance, stageBudget, wick = false) {
     const key = wick ? 'wick:'+ctx.asset+':'+distance.side : ctx.asset;
     const requireLongRecovery=wick || stageBudget>=25;
-    const previousGuard = shrinkingGuards[key];
-    const eurUsdWarned = ctx.asset === 'EURUSD' && previousGuard?.ticker === ctx.s.ticker &&
-      previousGuard.side === distance.side && previousGuard.triggeredAt != null;
-    const extraOptions = wick ? {
-      stabilizationSeconds: 5,
-      requireLongAlways: isPythLateMarket(ctx.asset),
-      requireStableAlways: ctx.asset === 'COPPER' || eurUsdWarned,
-    } : stageBudget === 900 ? {stabilizationSeconds:5,requireLongAlways:true} : {};
+    const extraOptions=wick ? {stabilizationSeconds:5,requireLongAlways:isPythLateMarket(ctx.asset),requireStableAlways:ctx.asset==='COPPER'} : stageBudget===900?{stabilizationSeconds:5,requireLongAlways:true}:{};
     const pilot = PILOT_WICK_MARKETS[ctx.asset];
     const pythLate = isPythLateMarket(ctx.asset);
     const maxHistoryGapMs = pythLate ? PYTH_LIVE_MAX_HISTORY_GAP_MS : undefined;
@@ -305,10 +265,9 @@ export function createScalpExecutor(deps = {}) {
     const referenceFailure = guard => ({...guard,referenceHistory,
       ...(pilot?{referenceFeed:ctx.proxy?.getDiagnostics?.(ctx.asset)??null}:{})});
     // Every late purchase must pass, including the first purchase.
-    const proxy = pythLate ? ctx.proxy?.snapshot(ctx.asset,distance.target,distance.side) : null;
-    const check = pythLate ? metalShrinkingCheck({
+    const check = isPythLateMarket(ctx.asset) ? metalShrinkingCheck({
       asset:ctx.asset,ticker:ctx.s.ticker,side:distance.side,target:distance.target,
-      proxy,
+      proxy:ctx.proxy?.snapshot(ctx.asset,distance.target,distance.side),
       history:ctx.proxy?.history?.[ctx.asset],previous:shrinkingGuards[key],
       secondsRemaining:remainingSeconds(ctx.s),requireLongRecovery,...extraOptions,
       projectedLookbackSeconds:wick && ctx.asset==='WTI' ? 20 : undefined,maxHistoryGapMs,onHistoryFailure,at:Date.now()
@@ -324,26 +283,10 @@ export function createScalpExecutor(deps = {}) {
     }
     const now = Date.now();
     const projected = entryCrossingBuffer(check, ctx.asset, remainingSeconds(ctx.s, now), now);
-    const crossingLookbackMs = { USDJPY: 450000, EURUSD: 450000, GOLD: 900000, SILVER: 900000 }[ctx.asset];
-    const crossingChecked = projected?.allowed && pythLate
+    const checked = projected?.allowed && isPythLateMarket(ctx.asset)
       ? repeatedCrossingGuard(projected, ctx.asset, distance.side, distance.target,
-          ctx.s.marketCloseTs, now, ctx.proxy?.history?.[ctx.asset], pilot?.repeatedCrossingCushion,
-          crossingLookbackMs)
+          ctx.s.marketCloseTs, now, ctx.proxy?.history?.[ctx.asset], pilot?.repeatedCrossingCushion)
       : projected;
-    if (wick && ctx.asset === 'EURUSD' && !crossingChecked?.allowed)
-      observeEurRecovery(ctx, distance.side, crossingChecked, proxy, now);
-    let checked = wick && (ctx.asset === 'USDCAD' || ctx.asset === 'GBPUSD')
-      ? fxWickVolatilityGuard(crossingChecked, ctx.asset, distance.target, ctx.s.marketCloseTs,
-          ctx.proxy?.history?.[ctx.asset], proxy?.movement?.[60]?.range)
-      : crossingChecked;
-    if (!wick && checked?.allowed && ctx.asset === 'EURUSD') {
-      const eurUsdLadderMinimum = 0.00013; // 1.3 pips.
-      if (!Number.isFinite(checked.currentCushion) ||
-          checked.currentCushion + 1e-9 < eurUsdLadderMinimum) {
-        return {...checked, allowed: false, reason: 'EURUSD_LADDER_CUSHION_TOO_SMALL',
-          minimumCushion: eurUsdLadderMinimum};
-      }
-    }
     if (!wick && checked?.allowed && ctx.asset === 'USDJPY') {
       const usdJpyLadderMinimum = 0.014; // 1.4 pips.
       if (!Number.isFinite(checked.currentCushion) ||
@@ -359,17 +302,6 @@ export function createScalpExecutor(deps = {}) {
         return {...checked, allowed: false, reason: 'USDJPY_LADDER_ADD_CUSHION_NOT_WIDENING'};
       }
     }
-    if (!wick && stage.id === 'under_45_extra' && checked?.allowed && Object.hasOwn(metalCushionFloors,ctx.asset)) {
-      const minimumCushion = metalCushionFloors[ctx.asset];
-      if (!Number.isFinite(checked.currentCushion) || checked.currentCushion + 1e-9 < minimumCushion) {
-        return {...checked, allowed:false, reason:'METAL_EXTRA_LADDER_CUSHION_TOO_SMALL', minimumCushion};
-      }
-    }
-    if (ctx.asset === 'USDJPY' && checked?.allowed && (!wick || checked.currentCushion + 1e-9 >= 0.015)) {
-      const floor = Math.max(wick ? 0.015 : 0.014,
-        checked.crossingBufferRequired ? checked.crossingMinimum : 0);
-      checked = usdJpyVolatilityGuard(checked, proxy?.movement, floor, stageBudget >= 300);
-    }
     if (!wick || !checked?.allowed) return referenceHistory ? referenceFailure(checked) : checked;
     if (pilot && !checked.crossingHistoryComplete) {
       return {...checked, allowed: false, reason: 'PILOT_WICK_CROSSING_HISTORY_INCOMPLETE'};
@@ -377,22 +309,6 @@ export function createScalpExecutor(deps = {}) {
     if (pilot && !(checked.currentCushion + 1e-9 >= pilot.minimumCushion)) {
       return {...checked, allowed: false, reason: 'PILOT_WICK_CUSHION_TOO_SMALL',
         minimumCushion: pilot.minimumCushion};
-    }
-    const observerWick = OBSERVER_WICK_MARKETS[ctx.asset];
-    if (observerWick && !(checked.currentCushion + 1e-9 >= observerWick.minimumCushion)) {
-      return {...checked, allowed:false, reason:'OBSERVER_WICK_CUSHION_TOO_SMALL',
-        minimumCushion:observerWick.minimumCushion};
-    }
-    if (isFxWick(ctx.asset)) {
-      const minimumCushion = 0.00014; // 1.4 pips.
-      if (!Number.isFinite(checked.currentCushion) || checked.currentCushion + 1e-9 < minimumCushion) {
-        return {...checked, allowed:false, reason:'FX_WICK_CUSHION_TOO_SMALL', minimumCushion};
-      }
-      const minimumCushionChange60 = 0.00002; // 0.2 pip.
-      const change60 = checked.longRecovery?.cushionChange60;
-      if (!Number.isFinite(change60) || change60 + 1e-9 < minimumCushionChange60) {
-        return {...checked, allowed:false, reason:'FX_WICK_CUSHION_60S_NOT_WIDENING', minimumCushionChange60};
-      }
     }
     if (ctx.asset === 'EURUSD') {
       const eurUsdWickMinimum = 0.00014; // 1.4 pips.
@@ -434,15 +350,8 @@ export function createScalpExecutor(deps = {}) {
           minimumCushionChange60};
       }
     }
-    if (ctx.asset === 'GOLD') {
-      const goldWickMinimum = metalCushionFloors.GOLD; // USD per troy ounce.
-      if (!Number.isFinite(checked.currentCushion) || checked.currentCushion + 1e-9 < goldWickMinimum) {
-        return {...checked, allowed: false, reason: 'GOLD_WICK_CUSHION_TOO_SMALL',
-          minimumCushion: goldWickMinimum};
-      }
-    }
     if (ctx.asset === 'SILVER') {
-      const silverWickMinimum = metalCushionFloors.SILVER;
+      const silverWickMinimum = 0.05;
       if (!Number.isFinite(checked.currentCushion) || checked.currentCushion + 1e-9 < silverWickMinimum) {
         return {...checked, allowed: false, reason: 'SILVER_WICK_CUSHION_TOO_SMALL',
           silverWickMinimum};
@@ -460,13 +369,11 @@ export function createScalpExecutor(deps = {}) {
       : getReferenceHistory(ctx.asset);
     const floor = checked.crossingWickMinimum ?? distance.minimumDistance;
     const metrics = wickMetrics(rows, now, distance.target, distance.side==='yes'?1:-1, ctx.s.marketCloseTs, floor, onHistoryFailure, maxHistoryGapMs);
-    const requiredHoldMs = ctx.asset === 'BTC' && remainingSeconds(ctx.s, now) > 120
-      ? 15000 : 5000;
-    if (!(metrics?.heldMs >= requiredHoldMs)) {
+    if (!(metrics?.heldMs >= 5000)) {
       const blocked={...checked,allowed:false,reason:'WICK_HOLD_UNCONFIRMED'};
       if(referenceHistory) return referenceFailure(blocked);
       return ctx.asset==='BTC'?{...blocked,referenceHistory:
-        {issue:'HOLD_BELOW_REQUIRED',heldMs:metrics?.heldMs ?? null,requiredHoldMs,floor}}:blocked;
+        {issue:'HOLD_BELOW_REQUIRED',heldMs:metrics?.heldMs ?? null,requiredHoldMs:5000,floor}}:blocked;
     }
     const result = {...checked, wickHeldMs:metrics.heldMs};
     if (pilot && checked.targetCrossings > 0 && metrics.heldMs < 15000) {
@@ -953,9 +860,9 @@ export function createScalpExecutor(deps = {}) {
   }
   async function enter(ctx, wick = false) {
     const { asset, s } = ctx;
+    if (isWickOnly(asset)) return; // Later-added markets remain available for observation and settlement.
     if (process.env.SCALP_ENABLED !== 'true' || !s.farmArmed || shared.disabledAssets.includes(asset)) return;
     const pythLate = isPythLateMarket(asset);
-    if (!wick && isWickOnly(asset)) return;
     const pilot = isPilotWick(asset);
     if (pilot && (!wick || !pilotWickEnabled() || s.activeTrade?.strategy===fallingNinetyStage.id)) return;
     const cryptoWick = isCryptoWick(asset);
@@ -967,7 +874,7 @@ export function createScalpExecutor(deps = {}) {
       const seconds = remainingSeconds(s);
       const beforeEntryCutoff = seconds > (pilot ? PILOT_WICK_CUTOFF_SECONDS : 0);
       if (!beforeEntryCutoff) return false;
-      if (asset === 'WTI' || asset === 'BRENT') return seconds <= 90;
+      if (asset === 'WTI') return seconds <= 90;
       if (asset === 'GOLD' || asset === 'SILVER' || asset === 'USDCAD') return seconds <= 150;
       return seconds < 180;
     };
@@ -1003,11 +910,10 @@ export function createScalpExecutor(deps = {}) {
           (!ledger && lateEntryTickers.includes(originalTicker))) return {shouldEnter:false};
       const heldSide = s.activeTrade?.side ?? ledger?.side;
       const insideFinalTwoMinutes = remainingSeconds(s) < 120;
-      const minimumWickPrice = asset === 'USDMXN' ? 0.97 : wickStage.minPrice;
       for (const side of ['yes','no']) {
         const q = wickBook?.[side];
         if ((!heldSide || side===heldSide) && Number.isFinite(q?.price) &&
-            q.price>=minimumWickPrice && q.price<1 &&
+            q.price>=wickStage.minPrice && q.price<1 &&
             (insideFinalTwoMinutes || q.price<=0.979) &&
             Number.isFinite(q.size) && q.size>=1)
           return {shouldEnter:true,direction:side==='yes'?'UP':'DOWN',stage:{...wickStage,budget:wickBudgetFor(asset)}};
@@ -1046,7 +952,7 @@ export function createScalpExecutor(deps = {}) {
           initialTier ? { shrinkingGuard: initialTier } : undefined);
         return;
       }
-      const shrink = cryptoWick ? initialTier : shrinkingCheck(ctx,check,signal.stage,wick);
+      const shrink = cryptoWick ? initialTier : shrinkingCheck(ctx,check,signal.stage.budget,wick);
       if (shrink && !shrink.allowed) { entryBlocked(asset,shrink.reason,{shrinkingGuard:shrink}); return; }
     }
     lastAttempt = Date.now();
@@ -1112,7 +1018,7 @@ export function createScalpExecutor(deps = {}) {
       entryBlocked(asset, distanceCheck.reason, { proximity: distanceCheck }); return;
     }
     const shrinkCheck = cryptoWick ? checkCryptoTier(distanceCheck) :
-      distanceCheck ? shrinkingCheck(ctx,distanceCheck,fresh.stage,wick) : null;
+      distanceCheck ? shrinkingCheck(ctx,distanceCheck,fresh.stage.budget,wick) : null;
     if (cryptoWick && !shrinkCheck?.allowed) {
       entryBlocked(asset, shrinkCheck?.reason ?? 'CRYPTO_WICK_TIER_UNCONFIRMED',
         shrinkCheck ? { shrinkingGuard: shrinkCheck } : undefined);
@@ -1179,20 +1085,11 @@ export function createScalpExecutor(deps = {}) {
     };
     const reference=()=>{
       const p=ctx.proxy?.snapshot(asset,target,side);
-      const minimumCushion = asset === 'COPPER' ? 0.005 : PILOT_WICK_MARKETS[asset].minimumCushion;
       if (p?.status!=='FRESH_PROXY' || !Number.isFinite(p.estimatedCushion) ||
-          p.estimatedCushion+1e-9<minimumCushion ||
+          p.estimatedCushion+1e-9<PILOT_WICK_MARKETS[asset].minimumCushion ||
           ![15,60].every(k=>Number.isFinite(p.movement?.[k]?.cushionChange) &&
             p.movement[k].cushionChange>=-1e-9)) return null;
-      if (asset === 'WTI' && p.movement[60].cushionChange <= 1e-9) return null;
-      const volatility = fallingNinetyVolatilityGuard(ctx.proxy?.history?.[asset], target,
-        s.marketCloseTs, p.estimatedCushion, p.movement[60].range,
-        asset === 'USDCAD' ? 0.0001 : minimumCushion);
-      if (!volatility.allowed) {
-        entryBlocked(asset, volatility.reason, {ticker, strategy:fallingNinetyStage.id, volatility});
-        return null;
-      }
-      return {...p, volatility};
+      return p;
     };
     if (!eligible()) return;
     const distance=await proximity(ctx,{stage:fallingNinetyStage,direction});
@@ -1220,8 +1117,7 @@ export function createScalpExecutor(deps = {}) {
     await submit({kind:'entry',asset,mode:'LATE_SETTLEMENT',side,direction,body,sim:false,
       stageId:fallingNinetyStage.id,stageBudget:budget,proximity:distance,
       fallingNinety:{signalAt:signal.at,displayedSize:quote.size,cushion:checked.estimatedCushion,
-        cushionChange15:checked.movement[15].cushionChange,cushionChange60:checked.movement[60].cushionChange,
-        volatility:checked.volatility},
+        cushionChange15:checked.movement[15].cushionChange,cushionChange60:checked.movement[60].cushionChange},
       entrySecondsRemaining:remainingSeconds(s),startedAt:Date.now()});
   }
 
