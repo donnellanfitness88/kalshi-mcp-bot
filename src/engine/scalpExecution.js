@@ -959,10 +959,11 @@ export function createScalpExecutor(deps = {}) {
           (!ledger && lateEntryTickers.includes(originalTicker))) return {shouldEnter:false};
       const heldSide = s.activeTrade?.side ?? ledger?.side;
       const insideFinalTwoMinutes = remainingSeconds(s) < 120;
+      const minimumWickPrice = asset === 'USDMXN' ? 0.97 : wickStage.minPrice;
       for (const side of ['yes','no']) {
         const q = wickBook?.[side];
         if ((!heldSide || side===heldSide) && Number.isFinite(q?.price) &&
-            q.price>=wickStage.minPrice && q.price<1 &&
+            q.price>=minimumWickPrice && q.price<1 &&
             (insideFinalTwoMinutes || q.price<=0.979) &&
             Number.isFinite(q.size) && q.size>=1)
           return {shouldEnter:true,direction:side==='yes'?'UP':'DOWN',stage:{...wickStage,budget:wickBudgetFor(asset)}};
