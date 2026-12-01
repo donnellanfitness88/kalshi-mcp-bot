@@ -109,7 +109,7 @@ export function startLiveLateMarketData() {
   const data=new LiveLateMarketData();
   const fxPaper = process.env.FX_PAPER_ENABLED !== 'false';
   // The live wick markets use these subscriptions even when paper sampling is disabled.
-  data.proxy=new MetalsProxy({log:data.log,fxPaper:true,extraPaper:fxPaper}).start(process.env.PYTH_PRO_API_KEY);
+  data.proxy=new MetalsProxy({log:data.log,fxPaper:true,extraPaper:true}).start(process.env.PYTH_PRO_API_KEY);
   if (fxPaper) {
     try { startFxPaperObserver(data.proxy); }
     catch (error) { data.log({event:'FX_PAPER_START_ERROR',message:error.message}); }

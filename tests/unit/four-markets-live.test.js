@@ -502,6 +502,51 @@ test('five-second live wick uses its own fee-inclusive budget once per ticker', 
     assert.equal(f.requests.length,before+1);
   }
 });
+test('promoted observer markets trade only wick with verified routing, cushion and cap', async () => {
+  for (const [asset, exchange, floor] of [
+    ['BRENT', 2, 0.05], ['PLATINUM', 2, 1.50], ['USDMXN', 0, 0.0035],
+  ]) {
+    for (const blockedAt of ['initial', 'final', null]) {
+      const f = fixture({liveWick:true, selectLateStage:()=>lateStage(35)});
+      const place = f.api.placeOrder;
+      f.api.placeOrder = async body => ({...await place(body), average_fee_paid:'0.0063'});
+      const market = f.shared[asset];
+      market.marketCloseTs = Date.now() + 35000;
+      let checks = 0;
+      f.proxy.snapshot = () => {
+        const now = Date.now();
+        checks++;
+        const belowFloor = blockedAt === 'initial' || (blockedAt === 'final' && checks > 1);
+        const price = 2000 + floor * (belowFloor ? 0.99 : 1.01);
+        f.proxy.history[asset] = Array.from({length:401}, (_,i) => ({
+          sourceAt:now - (400-i)*200, price,
+        }));
+        return {status:'FRESH_PROXY',sourceAt:now,price};
+      };
+      const ctx = f.ctx(asset);
+      ctx.getFallingNinetySignal = () => ({
+        ticker:market.ticker, side:'yes', target:2000, at:Date.now(), direction:'falling',
+      });
+      await f.executor.tick(ctx);
+      if (blockedAt) {
+        assert.equal(f.requests.length, 0, JSON.stringify(f.logs));
+        assert.ok(f.logs.some(event => event.reason === 'OBSERVER_WICK_CUSHION_TOO_SMALL'),
+          JSON.stringify(f.logs));
+      } else {
+        assert.equal(f.requests.length, 1, JSON.stringify(f.logs));
+        assert.equal(f.requests[0].exchange_index, exchange);
+        assert.deepEqual(f.balances, [exchange]);
+        const ledger = f.saved().lateStages[market.ticker];
+        assert.deepEqual(ledger.attempted, ['wick_5s']);
+        assert.ok(ledger.spent > 290 && ledger.spent <= 300);
+        f.advance();
+        await f.executor.tick(ctx);
+        assert.equal(f.requests.length, 1);
+      }
+    }
+  }
+});
+
 test('wick requires contiguous history and never submits from a quote alone', async () => {
   const f=fixture({liveWick:true,selectLateStage:()=>null});
   await f.executor.tick(f.ctx('GOLD'));

@@ -3,7 +3,7 @@ import { CRYPTO_WICK_TIERS, isCryptoWick, cryptoWickEnabled, cryptoWickTier } fr
 import { contractQuantity, quantityUnits, addQuantity, subtractQuantity } from '../kalshi/quantity.js';
 import crypto from 'node:crypto';
 import { MANAGED_ASSETS, isPythLateMarket, fourMarketsEnabled, exchangeForAsset, LIVE_LATE_MARKETS,
-  isFxWick, isPilotWick, pilotWickEnabled, PILOT_WICK_MARKETS, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS,
+  isFxWick, isWickOnly, OBSERVER_WICK_MARKETS, isPilotWick, pilotWickEnabled, PILOT_WICK_MARKETS, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS,
   FALLING_NINETY_BUDGET, fallingNinetyEnabled, PYTH_LIVE_MAX_HISTORY_GAP_MS } from './lateMarkets.js';
 import { wickMetrics } from '../research/btcWickStudy.js';
 import { metalBook, metalShrinkingCheck } from '../research/metalsObserver.js';
@@ -56,7 +56,7 @@ const wickBudgetFor = asset => {
   return isCryptoWick(asset) ? CRYPTO_WICK_TIERS[0].budget : 200;
 };
 const hasIndependentRisk = asset => isPythLateMarket(asset) || isCryptoWick(asset);
-const totalBudget = asset => (isCryptoWick(asset) || isPilotWick(asset) || isFxWick(asset) ? 0 : lateBudgetFor(asset)) + (wickAsset(asset) ? wickBudgetFor(asset) : 0);
+const totalBudget = asset => (isCryptoWick(asset) || isPilotWick(asset) || isWickOnly(asset) ? 0 : lateBudgetFor(asset)) + (wickAsset(asset) ? wickBudgetFor(asset) : 0);
 const journalPath = path.join(process.env.SCALP_STATE_DIR ?? fileURLToPath(new URL('../../data/', import.meta.url)), 'scalp_execution.json');
 function saveJournal(value) {
   fs.mkdirSync(path.dirname(journalPath), { recursive: true });
@@ -177,7 +177,7 @@ export function lateStage(seconds, asset = 'BTC', ledger = null) {
     .findLast(stage => seconds < stage.maxSeconds) ?? null;
 }
 export function productionLateStage(seconds, asset, ledger) {
-  if (isPilotWick(asset) || isFxWick(asset)) return null;
+  if (isPilotWick(asset) || isWickOnly(asset)) return null;
   if ((asset === 'BTC' || isPythLateMarket(asset)) && seconds >= 60) return null;
   return lateStage(seconds, asset, ledger);
 }
@@ -332,6 +332,11 @@ export function createScalpExecutor(deps = {}) {
     if (pilot && !(checked.currentCushion + 1e-9 >= pilot.minimumCushion)) {
       return {...checked, allowed: false, reason: 'PILOT_WICK_CUSHION_TOO_SMALL',
         minimumCushion: pilot.minimumCushion};
+    }
+    const observerWick = OBSERVER_WICK_MARKETS[ctx.asset];
+    if (observerWick && !(checked.currentCushion + 1e-9 >= observerWick.minimumCushion)) {
+      return {...checked, allowed:false, reason:'OBSERVER_WICK_CUSHION_TOO_SMALL',
+        minimumCushion:observerWick.minimumCushion};
     }
     if (isFxWick(ctx.asset)) {
       const minimumCushion = 0.00014; // 1.4 pips.
@@ -905,7 +910,7 @@ export function createScalpExecutor(deps = {}) {
     const { asset, s } = ctx;
     if (process.env.SCALP_ENABLED !== 'true' || !s.farmArmed || shared.disabledAssets.includes(asset)) return;
     const pythLate = isPythLateMarket(asset);
-    if (!wick && isFxWick(asset)) return;
+    if (!wick && isWickOnly(asset)) return;
     const pilot = isPilotWick(asset);
     if (pilot && (!wick || !pilotWickEnabled() || s.activeTrade?.strategy===fallingNinetyStage.id)) return;
     const cryptoWick = isCryptoWick(asset);
