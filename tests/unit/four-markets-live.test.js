@@ -166,14 +166,15 @@ test('displayed liquidity limits actual requests and a price change during accou
   await g.executor.tick(g.ctx('GOLD'));assert.equal(g.requests.length,0);
 });
 test('NO entry uses NO-side cushion and YES-book ask order conversion',async()=>{
-  const f=fixture();f.shared.USDJPY.yesAsk=.11;f.shared.USDJPY.yesBid=.10;
+  const f=fixture();f.shared.USDJPY.marketCloseTs=Date.now()+119000;
+  f.shared.USDJPY.yesAsk=.06;f.shared.USDJPY.yesBid=.05;
   f.proxy.snapshot=asset=>{const at=Date.now();f.proxy.history[asset]=Array.from({length:151},(_,i)=>({sourceAt:at-30000+i*200,price:1990}));
     return {status:'FRESH_PROXY',sourceAt:at,price:1990};};
   await f.executor.tick(f.ctx('USDJPY'));
   assert.equal(f.requests.length,1,JSON.stringify(f.logs));
-  assert.equal(f.requests[0].side,'ask');assert.equal(f.requests[0].price,'0.1000');
+  assert.equal(f.requests[0].side,'ask');assert.equal(f.requests[0].price,'0.0500');
   assert.equal(f.shared.USDJPY.activeTrade.side,'no');
-  assert.ok(Math.abs(f.shared.USDJPY.activeTrade.entrySidePrice-.9)<1e-9);
+  assert.ok(Math.abs(f.shared.USDJPY.activeTrade.entrySidePrice-.95)<1e-9);
 });
 test('restored daily-loss cap blocks additions before sending another order',async()=>{
   const f=fixture();await f.executor.tick(f.ctx('GOLD'));const saved=f.saved();
@@ -859,6 +860,7 @@ test('USD/JPY wick requires 1.5 pips on either side before and after account che
     for(const side of ['yes','no']) {
       for(const [initial, final, expected] of [[.014,.014,0],[.015,.015,1],[.016,.014,0]]) {
         const f=fixture({liveWick:true,selectLateStage:()=>null}), ctx=f.ctx('USDJPY');
+        ctx.s.marketCloseTs = now + 119000;
         ctx.s.yesAsk = side === 'yes' ? 0.92 : 0.09;
         ctx.s.yesBid = side === 'yes' ? 0.91 : 0.08;
         const place=f.api.placeOrder;
@@ -902,26 +904,28 @@ test('markets added after November 27 cannot submit fresh orders',async()=>{
   assert.equal(f.requests.length,0);
 });
 
-test('EUR/USD wick and ladder entries open at two minutes',async testContext=>{
+test('EUR/USD and USD/JPY wick and ladder entries open at two minutes',async testContext=>{
   const now=Date.now();
   testContext.mock.method(Date,'now',()=>now);
-  for(const wick of [false,true]){
-    const f=fixture(wick ? {liveWick:true,selectLateStage:()=>null} : {});
-    const ctx=f.ctx('EURUSD');
-    ctx.s.yesAsk=.95;
-    ctx.s.yesBid=.94;
-    f.proxy.snapshot=asset=>{
-      f.proxy.history[asset]=Array.from({length:1001},(_,i)=>({
-        sourceAt:now-(1000-i)*200,price:2010-(1000-i)*.00001,
-      }));
-      return {status:'FRESH_PROXY',sourceAt:now,price:2010};
-    };
-    ctx.s.marketCloseTs=now+120001;
-    await f.executor.tick(ctx);
-    assert.equal(f.requests.length,0);
+  for(const pair of ['EURUSD','USDJPY']){
+    for(const wick of [false,true]){
+      const f=fixture(wick ? {liveWick:true,selectLateStage:()=>null} : {});
+      const ctx=f.ctx(pair);
+      ctx.s.yesAsk=.95;
+      ctx.s.yesBid=.94;
+      f.proxy.snapshot=asset=>{
+        f.proxy.history[asset]=Array.from({length:1001},(_,i)=>({
+          sourceAt:now-(1000-i)*200,price:2010-(1000-i)*.00001,
+        }));
+        return {status:'FRESH_PROXY',sourceAt:now,price:2010};
+      };
+      ctx.s.marketCloseTs=now+120001;
+      await f.executor.tick(ctx);
+      assert.equal(f.requests.length,0);
 
-    ctx.s.marketCloseTs=now+120000;
-    await f.executor.tick(ctx);
-    assert.equal(f.requests.length,1,JSON.stringify(f.logs));
+      ctx.s.marketCloseTs=now+120000;
+      await f.executor.tick(ctx);
+      assert.equal(f.requests.length,1,JSON.stringify(f.logs));
+    }
   }
 });
