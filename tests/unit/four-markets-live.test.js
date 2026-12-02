@@ -543,7 +543,7 @@ test('live order book aborts at its freshness deadline and records why',async()=
 test('falling 90-cent live entries use the 300 budget, recheck reference and do not stack',async()=>{
   const setup=(asset='WTI',options={})=>{
     const f=fixture(options),s=f.shared[asset];
-    s.marketCloseTs=Date.now()+480000;
+    s.marketCloseTs=Date.now()+240000;
     let calls=0;
     f.proxy.snapshot=()=>({status:'FRESH_PROXY',estimatedCushion:.06,
       movement:{15:{cushionChange:.01},60:{cushionChange:++calls===2&&options.fallLate?-.001:.001}}});
@@ -585,6 +585,25 @@ test('falling 90-cent live entries use the 300 budget, recheck reference and do 
   wrongPrice.s.yesAsk=.901;
   await wrongPrice.f.executor.tick(wrongPrice.ctx);
   assert.equal(wrongPrice.f.requests.length,0);
+});
+
+test('falling 90-cent entries open at five minutes on every live market',async testContext=>{
+  const now=Date.now();
+  testContext.mock.method(Date,'now',()=>now);
+  for(const asset of ['WTI','COPPER','USDCAD']){
+    const f=fixture(),ctx=f.ctx(asset);
+    const signal={ticker:ctx.s.ticker,at:now,side:'yes',target:2000,direction:'falling'};
+    ctx.getFallingNinetySignal=()=>signal;
+    f.proxy.snapshot=()=>({status:'FRESH_PROXY',estimatedCushion:.06,
+      movement:{15:{cushionChange:.001},60:{cushionChange:.001}}});
+    ctx.s.marketCloseTs=now+300001;
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length,0,asset);
+
+    ctx.s.marketCloseTs=now+300000;
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length,1,JSON.stringify(f.logs));
+  }
 });
 
 test('batch scan shares one read but preserves the single-market execution refresh',async()=>{
