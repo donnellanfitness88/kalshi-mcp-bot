@@ -867,6 +867,12 @@ export function createScalpExecutor(deps = {}) {
     if (pilot && (!wick || !pilotWickEnabled() || s.activeTrade?.strategy===fallingNinetyStage.id)) return;
     const cryptoWick = isCryptoWick(asset);
     if (cryptoWick && (!wick || !cryptoWickEnabled())) return;
+    const entryWindowOpen = () => {
+      if (asset !== 'EURUSD') return true;
+      const seconds = remainingSeconds(s);
+      return seconds > 0 && seconds <= 120;
+    };
+    if (!entryWindowOpen()) return;
     const originalTicker = s.ticker;
     const wickRecord = lateStages[originalTicker]?.records?.[wickStage.id];
     if (!wick && asset === 'USDJPY' && wickRecord?.freshUsdJpyDownWick && wickRecord.spent > 0) return;
@@ -1040,6 +1046,7 @@ export function createScalpExecutor(deps = {}) {
       stageBudget = Math.min(stageBudget, ladderCap - stageSpent);
       count = lateStageSize(price, balance, stageBudget, feeMultiplier);
     }
+    if (!entryWindowOpen()) return;
     const final = readSignal();
     if (s.ticker !== ticker || s.activeTrade !== held || !compatibleHoldings(s, mode, sim) || !final.shouldEnter ||
         final.direction !== fresh.direction || final.stage?.id !== fresh.stage?.id ||

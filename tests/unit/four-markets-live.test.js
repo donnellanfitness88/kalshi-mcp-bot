@@ -135,8 +135,14 @@ test('all five stages can fill once within $182; restored sequence never rebuys 
   }finally{Date.now=realNow;}
 });
 test('settlement records actual tracked profit and persists cleared position and risk together',async()=>{
-  const f=fixture();await f.executor.tick(f.ctx('EURUSD'));
-  const t=f.shared.EURUSD.activeTrade;
+  const f=fixture();
+  const ctx=f.ctx('EURUSD');
+  ctx.s.marketCloseTs=Date.now()+119000;
+  ctx.s.yesAsk=.95;
+  ctx.s.yesBid=.94;
+  await f.executor.tick(ctx);
+  const t=ctx.s.activeTrade;
+  assert.ok(t,JSON.stringify(f.logs));
   f.api.getMarket=async ticker=>({ticker,status:'finalized',result:'yes'});
   f.api.getPositions=async()=>[];
   f.api.getAllSettlements=async()=>[{ticker:t.ticker,settled_time:new Date(t.startedAt+1000).toISOString(),market_result:'yes'}];
@@ -144,7 +150,7 @@ test('settlement records actual tracked profit and persists cleared position and
   await f.executor.tick(f.ctx('EURUSD'));
   assert.equal(f.shared.EURUSD.activeTrade,null,JSON.stringify(f.logs));
   assert.equal(f.saved().positions.EURUSD,null);
-  assert.ok(Math.abs(f.saved().marketRisk.EURUSD.dailyPnL-.18)<1e-8);
+  assert.ok(Math.abs(f.saved().marketRisk.EURUSD.dailyPnL-(t.count-t.originalCost))<1e-8);
   assert.equal(f.saved().lateStages[t.ticker].closed,true);
 });
 test('displayed liquidity limits actual requests and a price change during account checks cancels entry',async()=>{
@@ -889,4 +895,28 @@ test('markets added after November 27 cannot submit fresh orders',async()=>{
     await f.executor.tick(ctx);
   }
   assert.equal(f.requests.length,0);
+});
+
+test('EUR/USD wick and ladder entries open at two minutes',async testContext=>{
+  const now=Date.now();
+  testContext.mock.method(Date,'now',()=>now);
+  for(const wick of [false,true]){
+    const f=fixture(wick ? {liveWick:true,selectLateStage:()=>null} : {});
+    const ctx=f.ctx('EURUSD');
+    ctx.s.yesAsk=.95;
+    ctx.s.yesBid=.94;
+    f.proxy.snapshot=asset=>{
+      f.proxy.history[asset]=Array.from({length:1001},(_,i)=>({
+        sourceAt:now-(1000-i)*200,price:2010-(1000-i)*.00001,
+      }));
+      return {status:'FRESH_PROXY',sourceAt:now,price:2010};
+    };
+    ctx.s.marketCloseTs=now+120001;
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length,0);
+
+    ctx.s.marketCloseTs=now+120000;
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length,1,JSON.stringify(f.logs));
+  }
 });
