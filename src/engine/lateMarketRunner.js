@@ -23,6 +23,15 @@ export class LateMarketRunner {
     s.yesAskSize=book.yes?.size??0;s.noAskSize=book.no?.size??0;
     s.lastQuoteMessageTs=started;
   }
+  observeExitQuote(asset, market, book, quoteAt) {
+    const s = this.shared[asset];
+    if (!s?.activeTrade || s.activeTrade.ticker !== market?.ticker || !book) return;
+    try {
+      this.executor.observeExitQuote?.({asset,s,market,book,quoteAt,proxy:this.marketData.proxy});
+    } catch (error) {
+      this.log({event:'PAPER_EXIT_OBSERVATION_ERROR',asset,ticker:market.ticker,message:error.message});
+    }
+  }
   async prefetchBooks(scanAt) {
     if(!batchBooksEnabled() || !fourMarketsEnabled() || process.env.SCALP_ENABLED!=='true' ||
         scanAt<this.nextBatchAttemptAt) return null;
@@ -68,6 +77,7 @@ export class LateMarketRunner {
     if(book && age>=0 && age<=MAX_EXECUTABLE_BOOK_AGE_MS && market?.ticker===s.ticker &&
         ['open','active'].includes(market.status) && Date.parse(market.close_time)>now) {
       this.applyBook(s,book,batch.started);
+      this.observeExitQuote(asset,market,book,batch.started);
       this.log({event:batch.single?'SCAN_BOOK_REUSED':'BATCH_BOOK_USED',asset,ticker:s.ticker,bookAgeMs:age});
       return;
     }
@@ -94,6 +104,7 @@ export class LateMarketRunner {
       if(outcome!=='ACCEPTED') throw new Error(outcome);
 
       this.applyBook(s,book,started);
+      this.observeExitQuote(asset,market,book,started);
       return {started,book};
     } catch(error) {
       if(!signal.aborted || outcome!=='READ_ERROR') throw error;
@@ -134,6 +145,7 @@ export class LateMarketRunner {
           if(market && s.marketCloseTs>this.now() && s.marketCloseTs-this.now()<180000)
             this.log({event:'MARKET_SCAN_TIMING',asset,ticker:s.ticker,queueWaitMs:this.now()-scanAt});
           let initial=batch;
+          if (market && batch) this.observeExitQuote(asset,market,batch.books.get(market.ticker),batch.started);
           if(market && !batch?.books.has(market.ticker) && s.farmArmed &&
               !this.shared.disabledAssets?.includes(asset) && fourMarketsEnabled() &&
               process.env.SCALP_ENABLED==='true' && s.marketCloseTs>this.now() &&

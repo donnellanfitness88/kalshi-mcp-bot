@@ -1,3 +1,4 @@
+import { createPaperExitTracker } from '../research/paperExitTracker.js';
 import { advanceBtcStructureScalp } from '../research/btcRangeScalp.js';
 import { CRYPTO_WICK_TIERS, isCryptoWick, cryptoWickEnabled, cryptoWickTier } from './cryptoWickTiers.js';
 import { contractQuantity, quantityUnits, addQuantity, subtractQuantity } from '../kalshi/quantity.js';
@@ -248,6 +249,18 @@ export function createScalpExecutor(deps = {}) {
   const shared = deps.state ?? state;
   const save = deps.save ?? saveJournal;
   const log = deps.log ?? (message => console.log('[SCALP] ' + JSON.stringify(message)));
+  const paperExits = createPaperExitTracker(log, lateFee);
+  function observeExitQuote({asset,s,proxy,market,book,quoteAt}) {
+    const trade = s.activeTrade;
+    if (!trade || trade.sim !== false || trade.mode !== 'LATE_SETTLEMENT' ||
+        market?.ticker !== trade.ticker || s.lateFeeType !== 'quadratic') return;
+    const target = targetCache.get(asset)?.ticker === trade.ticker
+      ? targetCache.get(asset).target : Number(market.floor_strike);
+    const quote = Number.isFinite(target) && target > 0
+      ? proxy?.snapshot(asset,target,trade.side) : null;
+    paperExits.sample({asset,trade,book,quoteAt,closeAt:Date.parse(market.close_time),now:Date.now(),
+      feeMultiplier:s.lateFeeMultiplier,cushion:quote?.estimatedCushion ?? null});
+  }
   const retryNow = deps.now ?? Date.now;
   const getReferenceQuote = deps.getReferenceQuote ?? (asset => benchmarkFeed.getQuote(asset));
   const getReferenceHistory = deps.getReferenceHistory ?? (asset => benchmarkFeed.getHistory(asset));
@@ -1280,6 +1293,7 @@ export function createScalpExecutor(deps = {}) {
       recordTradePnL(s, next.realizedNet);
       s.lastExitTime = Date.now();
     }
+    if (!held) paperExits.finish(asset,trade,null,null);
     log({ event: held ? 'MANUAL_PARTIAL_EXIT_RECONCILED' : 'MANUAL_CLOSE_RECONCILED',
       asset, ticker: trade.ticker, sold: reduction.sold, remaining: held,
       saleProceeds: reduction.proceeds, saleFees: reduction.fees,
@@ -1342,6 +1356,7 @@ export function createScalpExecutor(deps = {}) {
         lateStages = saved.lateStages;
         s.activeTrade = null;
         s.lastExitTime = archivedAt;
+        paperExits.finish(asset,trade,null,null);
         log({ event: recoverBtc ? 'BTC_SETTLEMENT_RECONCILED' : 'EURUSD_SETTLEMENT_RECONCILED', asset, ticker: trade.ticker, result,
           otherFillCount: otherFills.length, pnl: null, sim: false });
         return;
@@ -1368,6 +1383,7 @@ export function createScalpExecutor(deps = {}) {
     s.lastExitTime = Date.now();
     log({ event: 'SETTLED', asset, ticker: trade.ticker, mode: trade.mode, result, payout,
       pnl, sim: trade.sim, strategy: trade.strategy });
+    paperExits.finish(asset,trade,result,pnl);
   }
   async function exitBtcChart(ctx) {
     const { asset, s } = ctx;
@@ -1509,7 +1525,7 @@ export function createScalpExecutor(deps = {}) {
     tickQueue = run.catch(() => {});
     return run;
   }
-  return { tick, restore, snapshot, queueBtcWickSignal, queueBtcBearishRetest, queueBtcBullishPullback };
+  return { tick, restore, snapshot, observeExitQuote, queueBtcWickSignal, queueBtcBearishRetest, queueBtcBullishPullback };
 }
 export const scalpExecutor = createScalpExecutor({ selectLateStage: productionLateStage, liveWick: true, getBtcMinuteRange });
 export function restoreScalpExecution() { scalpExecutor.restore(loadJournal()); }
