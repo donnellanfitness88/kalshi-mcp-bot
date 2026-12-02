@@ -152,6 +152,11 @@ test('settlement records actual tracked profit and persists cleared position and
   assert.equal(f.saved().positions.EURUSD,null);
   assert.ok(Math.abs(f.saved().marketRisk.EURUSD.dailyPnL-(t.count-t.originalCost))<1e-8);
   assert.equal(f.saved().lateStages[t.ticker].closed,true);
+  const comparison=f.logs.find(event=>event.event==='PAPER_REVERSAL_SETTLED');
+  assert.equal(comparison?.ticker,t.ticker);
+  assert.ok(Math.abs(comparison.normalPnl-(t.count-t.originalCost))<1e-8);
+  assert.equal(comparison.skipFlaggedPnl,comparison.normalPnl);
+
 });
 test('displayed liquidity limits actual requests and a price change during account checks cancels entry',async()=>{
   const f=fixture();f.shared.SILVER.yesAskSize=1;

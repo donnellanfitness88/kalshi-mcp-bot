@@ -1,3 +1,4 @@
+import { reversalCandidate, reversalOutcome } from '../research/paperReversalStudy.js';
 import { createPaperExitTracker } from '../research/paperExitTracker.js';
 import { advanceBtcStructureScalp } from '../research/btcRangeScalp.js';
 import { CRYPTO_WICK_TIERS, isCryptoWick, cryptoWickEnabled, cryptoWickTier } from './cryptoWickTiers.js';
@@ -260,6 +261,22 @@ export function createScalpExecutor(deps = {}) {
       ? proxy?.snapshot(asset,target,trade.side) : null;
     paperExits.sample({asset,trade,book,quoteAt,closeAt:Date.parse(market.close_time),now:Date.now(),
       feeMultiplier:s.lateFeeMultiplier,cushion:quote?.estimatedCushion ?? null});
+  }
+  function observeReversal(ctx, side, price, target, guard, reference) {
+    const {s,asset} = ctx;
+    if (!isPythLateMarket(asset) || s.activeTrade?.paperReversal ||
+        !(price >= .90 && price <= .95)) return null;
+    const now = Date.now(), bookAge = now - s.lastQuoteMessageTs;
+    if (!Number.isFinite(bookAge) || bookAge < 0 || bookAge > 2000) return null;
+    try {
+      const quote = reference ?? ctx.proxy?.snapshot(asset,target,side);
+      return reversalCandidate({side,price,book:s.lateBook,guard,
+        reference:quote?.status === 'FRESH_PROXY' ? quote : null,
+        secondsRemaining:remainingSeconds(s,now),feeMultiplier:s.lateFeeMultiplier},lateFee);
+    } catch (error) {
+      log({event:'PAPER_REVERSAL_OBSERVATION_ERROR',asset,ticker:s.ticker,message:error.message});
+      return null;
+    }
   }
   const retryNow = deps.now ?? Date.now;
   const getReferenceQuote = deps.getReferenceQuote ?? (asset => benchmarkFeed.getQuote(asset));
@@ -570,6 +587,10 @@ export function createScalpExecutor(deps = {}) {
           ...(p.stageId===fallingNinetyStage.id ? { strategy:fallingNinetyStage.id } : {}),
           sim: p.sim, entrySecondsRemaining: p.entrySecondsRemaining, realizedNet: 0, originalCost: cost };
       }
+      const paperReversal = !p.sim && !old?.paperReversal && p.paperReversal
+        ? {...p.paperReversal,stage:p.stageId,observedAt:p.startedAt,fill}
+        : null;
+      if (paperReversal) next.paperReversal = paperReversal;
       const stageRecord = ledger?.records?.[p.stageId];
       const stageLimit = p.ladderCap ?? stageRecord?.ladderCap ?? (p.stageId === wickStage.id
         ? wickBudgetFor(p.asset) : p.stageId===fallingNinetyStage.id ? fallingNinetyStage.budget
@@ -594,6 +615,8 @@ export function createScalpExecutor(deps = {}) {
       saved.positions[p.asset] = next; saved.pending = null; saved.lateStages = nextStages;
       save(saved);
       s.activeTrade = next; lateStages = nextStages; pending = null;
+      if (paperReversal) log({event:'PAPER_REVERSAL_CANDIDATE',asset:p.asset,ticker:p.body.ticker,
+        ...paperReversal});
       log({ event: 'ENTRY_CONFIRMED', asset: p.asset, ...fill, sim: p.sim, mode: p.mode,
         side: p.side, stage: p.stageId, strategy: next.strategy, chartConfirmation: p.chartConfirmation,
         retestSignal: p.retestSignal,
@@ -1081,7 +1104,10 @@ export function createScalpExecutor(deps = {}) {
     if (hasIndependentRisk(asset)) body.exchange_index=exchangeForAsset(asset);
     if (mode === 'LATE_SETTLEMENT') body.time_in_force = 'immediate_or_cancel';
     body.client_order_id = crypto.randomUUID();
-    await submit({ kind: 'entry', asset, mode, side: fresh.direction === 'UP' ? 'yes' : 'no',
+    const side = fresh.direction === 'UP' ? 'yes' : 'no';
+    const paperReversal = !sim && mode === 'LATE_SETTLEMENT'
+      ? observeReversal(ctx,side,price,distanceCheck?.target,shrinkCheck) : null;
+    await submit({ kind: 'entry', asset, mode, side, paperReversal,
       stageId: fresh.stage?.id, stageBudget, ladderCap, proximity: distanceCheck, shrinkingGuard: volatilityGuard ? { ...shrinkCheck, volatilityGuard } : shrinkCheck, entrySecondsRemaining: remainingSeconds(s), direction: fresh.direction, body, sim, simYesPrice: body.price, startedAt: Date.now() });
   }
   async function enterFallingNinety(ctx) {
@@ -1134,7 +1160,8 @@ export function createScalpExecutor(deps = {}) {
     body.exchange_index=exchangeForAsset(asset);
     body.time_in_force='immediate_or_cancel';
     body.client_order_id=crypto.randomUUID();
-    await submit({kind:'entry',asset,mode:'LATE_SETTLEMENT',side,direction,body,sim:false,
+    const paperReversal = observeReversal(ctx,side,quote.price,target,null,checked);
+    await submit({kind:'entry',asset,mode:'LATE_SETTLEMENT',side,direction,body,sim:false,paperReversal,
       stageId:fallingNinetyStage.id,stageBudget:budget,proximity:distance,
       fallingNinety:{signalAt:signal.at,displayedSize:quote.size,cushion:checked.estimatedCushion,
         cushionChange15:checked.movement[15].cushionChange,cushionChange60:checked.movement[60].cushionChange},
@@ -1384,6 +1411,8 @@ export function createScalpExecutor(deps = {}) {
     log({ event: 'SETTLED', asset, ticker: trade.ticker, mode: trade.mode, result, payout,
       pnl, sim: trade.sim, strategy: trade.strategy });
     paperExits.finish(asset,trade,result,pnl);
+    if (trade.paperReversal) log({event:'PAPER_REVERSAL_SETTLED',asset,ticker:trade.ticker,result,
+      ...trade.paperReversal,...reversalOutcome(trade.paperReversal,result)});
   }
   async function exitBtcChart(ctx) {
     const { asset, s } = ctx;
