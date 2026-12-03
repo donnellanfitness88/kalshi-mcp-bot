@@ -638,6 +638,46 @@ test('falling 90-cent live entries use the 300 budget, recheck reference and do 
   assert.equal(wrongPrice.f.requests.length,0);
 });
 
+test('copper wick requires the crossing cushion for 60 seconds after a projected crossing warning', async testContext => {
+  const now = Date.now();
+  testContext.mock.method(Date, 'now', () => now);
+  for (const { cushion, ageMs, blocked, reason = 'SHRINK_PROJECTED_CROSSING', earlierWarning = false } of [
+    { cushion: .003, ageMs: 13_655, blocked: true },
+    { cushion: .0055, ageMs: 41_728, blocked: true },
+    { cushion: .0055, ageMs: 60_000, blocked: true },
+    { cushion: .006, ageMs: 13_655, blocked: false },
+    { cushion: .003, ageMs: 60_001, blocked: false },
+    { cushion: .003, ageMs: 13_655, blocked: false, reason: 'SHRINK_LONG_TREND_RECOVERY' },
+    { cushion: .003, ageMs: 13_655, blocked: true, reason: 'SHRINK_LONG_TREND_RECOVERY', earlierWarning: true },
+  ]) {
+    const f = fixture({ liveWick: true, selectLateStage: () => null });
+    const ctx = f.ctx('COPPER');
+    const { ticker } = ctx.s;
+    ctx.s.marketCloseTs = now + 139_145;
+    ctx.s.yesAsk = .93;
+    ctx.s.yesBid = .92;
+    ctx.s.yesAskSize = 100;
+    const price = 2000 + cushion;
+    f.proxy.history.COPPER = Array.from({ length: 1001 }, (_, i) => ({
+      sourceAt: now - (1000 - i) * 200,
+      price: price - Math.min((1000 - i) * .000005, .0015),
+    }));
+    f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price });
+    f.executor.restore({ ...f.executor.snapshot(), shrinkingGuards: {
+      'wick:COPPER:yes': { asset: 'COPPER', ticker, side: 'yes', blocked: true,
+        triggeredAt: now - ageMs, triggerReason: reason,
+        ...(earlierWarning ? { projectedCrossingAt: now - ageMs } : {}) },
+    } });
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, blocked ? 0 : 1, JSON.stringify(f.logs));
+    if (blocked) {
+      const log = f.logs.find(event => event.reason === 'COPPER_WICK_PROJECTED_CROSSING_CUSHION_TOO_SMALL');
+      assert.equal(log?.shrinkingGuard.minimumCushion, .006);
+      assert.equal(log?.shrinkingGuard.warningAgeMs, ageMs);
+    }
+  }
+});
+
 test('falling 90-cent entries open at five minutes on every live market',async testContext=>{
   const now=Date.now();
   testContext.mock.method(Date,'now',()=>now);

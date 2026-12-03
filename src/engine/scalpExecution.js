@@ -295,7 +295,7 @@ export function createScalpExecutor(deps = {}) {
     const referenceFailure = guard => ({...guard,referenceHistory,
       ...(pilot?{referenceFeed:ctx.proxy?.getDiagnostics?.(ctx.asset)??null}:{})});
     // Every late purchase must pass, including the first purchase.
-    const check = isPythLateMarket(ctx.asset) ? metalShrinkingCheck({
+    let check = isPythLateMarket(ctx.asset) ? metalShrinkingCheck({
       asset:ctx.asset,ticker:ctx.s.ticker,side:distance.side,target:distance.target,
       proxy:ctx.proxy?.snapshot(ctx.asset,distance.target,distance.side),
       history:ctx.proxy?.history?.[ctx.asset],previous:shrinkingGuards[key],
@@ -306,6 +306,19 @@ export function createScalpExecutor(deps = {}) {
       minimumDistance:distance.minimumDistance, rapidDropMinimum:ctx.asset === 'BTC' && !wick ? 50 : distance.minimumDistance,
       secondsRemaining:remainingSeconds(ctx.s),
       previous:shrinkingGuards[key],requireLongRecovery,...extraOptions,onHistoryFailure,now:Date.now() });
+    if (wick && ctx.asset === 'COPPER' && check.guardState) {
+      const prior = shrinkingGuards[key];
+      const guard = check.guardState;
+      // Keep the projected warning when another recovery reason replaces it.
+      const projectedCrossingAt = guard.triggerReason === 'SHRINK_PROJECTED_CROSSING'
+        ? guard.triggeredAt
+        : prior?.ticker === guard.ticker && prior.side === guard.side
+          ? prior.projectedCrossingAt ?? (prior.triggerReason === 'SHRINK_PROJECTED_CROSSING' ? prior.triggeredAt : null)
+          : null;
+      if (Number.isFinite(projectedCrossingAt)) {
+        check = {...check, guardState: {...guard, projectedCrossingAt}};
+      }
+    }
     if (check.guardState && JSON.stringify(check.guardState)!==JSON.stringify(shrinkingGuards[key])) {
       const next={...shrinkingGuards,[key]:check.guardState};
       save({...snapshot(),shrinkingGuards:next}); // Persist a latch before any late purchase can proceed.
@@ -378,6 +391,15 @@ export function createScalpExecutor(deps = {}) {
       if (!Number.isFinite(change60) || change60 + 1e-9 < minimumCushionChange60) {
         return {...checked, allowed: false, reason: 'COPPER_WICK_CUSHION_NOT_WIDENING',
           minimumCushionChange60};
+      }
+      const projectedCrossingAt = checked.guardState?.projectedCrossingAt;
+      if (Number.isFinite(projectedCrossingAt)) {
+        const warningAgeMs = checked.checkedAt - projectedCrossingAt;
+        const minimumCushion = pilot.repeatedCrossingCushion;
+        if (warningAgeMs >= 0 && warningAgeMs <= 60_000 && checked.currentCushion + 1e-9 < minimumCushion) {
+          return {...checked, allowed: false, reason: 'COPPER_WICK_PROJECTED_CROSSING_CUSHION_TOO_SMALL',
+            warningAgeMs, minimumCushion};
+        }
       }
     }
     if (ctx.asset === 'SILVER') {
