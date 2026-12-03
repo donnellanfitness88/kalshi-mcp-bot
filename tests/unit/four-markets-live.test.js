@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createScalpExecutor,lateFee,lateStage} from '../../src/engine/scalpExecution.js';
 import {LIVE_LATE_MARKETS,MANAGED_ASSETS} from '../../src/engine/lateMarkets.js';
+import {CRYPTO_WICK_ASSETS} from '../../src/engine/cryptoWickTiers.js';
 import {LateMarketRunner} from '../../src/engine/lateMarketRunner.js';
 process.env.SCALP_ENABLED='true';process.env.DRY_RUN='false';
 process.env.LATE_MARKETS_LIVE_ENABLED='true';
@@ -574,7 +575,7 @@ test('BTC wick uses directional book depth and stays separate from stage five sp
   assert.equal(records.under_45,undefined);
 });
 
-test('DOGE wick only submits entries in the final two minutes', async testContext => {
+test('all live altcoin wick entries are limited to the final two minutes', async testContext => {
   const previous = process.env.CRYPTO_WICK_LIVE_ENABLED;
   process.env.CRYPTO_WICK_LIVE_ENABLED = 'true';
   testContext.after(() => {
@@ -584,8 +585,11 @@ test('DOGE wick only submits entries in the final two minutes', async testContex
   const now = Date.now();
   testContext.mock.method(Date, 'now', () => now);
   for (const [asset, remainingMs, shouldEnter] of [
-    ['DOGE', 178_885, false], ['DOGE', 120_001, false], ['DOGE', 120_000, true],
-    ['DOGE', 119_000, true], ['DOGE', 0, false], ['XRP', 178_885, true],
+    ['DOGE', 178_885, false], ['ZEC', 165_352, false],
+    ...CRYPTO_WICK_ASSETS.flatMap(asset => [
+      [asset, 120_001, false], [asset, 120_000, true],
+      [asset, 119_000, true], [asset, 0, false],
+    ]),
   ]) {
     const target = .05474;
     const f = fixture({ liveWick: true, selectLateStage: () => null });
