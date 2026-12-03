@@ -519,6 +519,45 @@ test('wick requires contiguous history and never submits from a quote alone', as
   await f.executor.tick(f.ctx('GOLD'));
   assert.equal(f.requests.length,0);
 });
+test('silver wick uses the final 60-second range to reject a cushion at or inside it', async () => {
+  for (const { side, cushion, range60, blocked } of [
+    { side: 'no', cushion: .1089, range60: .11293, blocked: true },
+    { side: 'yes', cushion: .12425, range60: .09734, blocked: false },
+    { side: 'yes', cushion: .1, range60: .1, blocked: true },
+  ]) {
+    const f = fixture({ liveWick: true, selectLateStage: () => null });
+    const place = f.api.placeOrder;
+    f.api.placeOrder = async body => ({ ...await place(body), average_fee_paid: '0.0030' });
+    const s = f.shared.SILVER;
+    s.marketCloseTs = Date.now() + 138000;
+    s.yesAsk = side === 'yes' ? .95 : .11;
+    s.yesBid = side === 'yes' ? .94 : .10;
+    const ctx = f.ctx('SILVER');
+    const refresh = ctx.refreshQuote;
+    let finalBook = false;
+    ctx.refreshQuote = async phase => {
+      finalBook = phase === 'FINAL';
+      await refresh();
+    };
+    f.proxy.snapshot = asset => {
+      const at = Date.now();
+      const direction = side === 'yes' ? 1 : -1;
+      const price = 2000 + direction * cushion;
+      f.proxy.history[asset] = Array.from({ length: 1001 }, (_, i) => ({
+        sourceAt: at - (1000 - i) * 200,
+        price: price - direction * Math.min((1000 - i) * .0001, .03),
+      }));
+      return { status: 'FRESH_PROXY', sourceAt: at, price, estimatedCushion: cushion,
+        movement: { 60: { range: finalBook ? range60 : .01 } } };
+    };
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, blocked ? 0 : 1, JSON.stringify(f.logs));
+    const event = f.logs.find(e => blocked ? e.reason === 'SILVER_WICK_CUSHION_WITHIN_60S_RANGE'
+      : e.event === 'ENTRY_CONFIRMED');
+    assert.deepEqual(blocked ? event?.silverWickRange : event?.shrinkingGuard.silverWickRange,
+      { cushion, range60 }, JSON.stringify(f.logs));
+  }
+});
 
 test('BTC wick uses directional book depth and stays separate from stage five spend', async () => {
   const quote=()=>({source:'CF_BENCHMARKS',price:2100,sourceTs:Date.now(),receivedAt:Date.now()});

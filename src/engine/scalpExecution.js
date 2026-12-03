@@ -1095,6 +1095,18 @@ export function createScalpExecutor(deps = {}) {
       entryBlocked(asset, volatilityGuard.reason, { volatilityGuard });
       return;
     }
+    const side = fresh.direction === 'UP' ? 'yes' : 'no';
+    const silverReference = wick && asset === 'SILVER'
+      ? ctx.proxy?.snapshot(asset, distanceCheck?.target, side) : null;
+    const silverCushion = silverReference?.estimatedCushion ?? shrinkCheck?.currentCushion;
+    const silverRange60 = silverReference?.movement?.[60]?.range;
+    const silverWickRange = silverReference?.status === 'FRESH_PROXY' &&
+      Number.isFinite(silverCushion) && Number.isFinite(silverRange60) && silverRange60 > 0
+      ? { cushion: silverCushion, range60: silverRange60 } : null;
+    if (silverWickRange && silverWickRange.cushion <= silverWickRange.range60) {
+      entryBlocked(asset, 'SILVER_WICK_CUSHION_WITHIN_60S_RANGE', { ticker, side, price, silverWickRange });
+      return;
+    }
     if (!wick && pythLate) count=Math.min(count,Math.floor(final.direction==='UP'?s.yesAskSize:s.noAskSize));
     if (wick) count=Math.min(count,Math.floor(wickBook[final.direction==='UP'?'yes':'no'].size));
     if (!Number.isSafeInteger(count) || count<=0 || (mode === 'LATE_SETTLEMENT' && count * (1 - price) <= lateFee(count, price,feeMultiplier))) return;
@@ -1104,11 +1116,13 @@ export function createScalpExecutor(deps = {}) {
     if (hasIndependentRisk(asset)) body.exchange_index=exchangeForAsset(asset);
     if (mode === 'LATE_SETTLEMENT') body.time_in_force = 'immediate_or_cancel';
     body.client_order_id = crypto.randomUUID();
-    const side = fresh.direction === 'UP' ? 'yes' : 'no';
     const paperReversal = !sim && mode === 'LATE_SETTLEMENT'
-      ? observeReversal(ctx,side,price,distanceCheck?.target,shrinkCheck) : null;
+      ? observeReversal(ctx,side,price,distanceCheck?.target,shrinkCheck,silverReference) : null;
+    const entryGuard = volatilityGuard || silverWickRange
+      ? { ...shrinkCheck, ...(volatilityGuard ? { volatilityGuard } : {}),
+        ...(silverWickRange ? { silverWickRange } : {}) } : shrinkCheck;
     await submit({ kind: 'entry', asset, mode, side, paperReversal,
-      stageId: fresh.stage?.id, stageBudget, ladderCap, proximity: distanceCheck, shrinkingGuard: volatilityGuard ? { ...shrinkCheck, volatilityGuard } : shrinkCheck, entrySecondsRemaining: remainingSeconds(s), direction: fresh.direction, body, sim, simYesPrice: body.price, startedAt: Date.now() });
+      stageId: fresh.stage?.id, stageBudget, ladderCap, proximity: distanceCheck, shrinkingGuard: entryGuard, entrySecondsRemaining: remainingSeconds(s), direction: fresh.direction, body, sim, simYesPrice: body.price, startedAt: Date.now() });
   }
   async function enterFallingNinety(ctx) {
     const {asset,s}=ctx;
