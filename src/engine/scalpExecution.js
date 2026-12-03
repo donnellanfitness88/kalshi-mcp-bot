@@ -926,7 +926,7 @@ export function createScalpExecutor(deps = {}) {
     const cryptoWick = isCryptoWick(asset);
     if (cryptoWick && (!wick || !cryptoWickEnabled())) return;
     const entryWindowOpen = () => {
-      if (asset !== 'EURUSD' && asset !== 'USDJPY') return true;
+      if (asset !== 'EURUSD' && asset !== 'USDJPY' && asset !== 'DOGE') return true;
       const seconds = remainingSeconds(s);
       return seconds > 0 && seconds <= 120;
     };

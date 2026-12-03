@@ -574,6 +574,38 @@ test('BTC wick uses directional book depth and stays separate from stage five sp
   assert.equal(records.under_45,undefined);
 });
 
+test('DOGE wick only submits entries in the final two minutes', async testContext => {
+  const previous = process.env.CRYPTO_WICK_LIVE_ENABLED;
+  process.env.CRYPTO_WICK_LIVE_ENABLED = 'true';
+  testContext.after(() => {
+    if (previous === undefined) delete process.env.CRYPTO_WICK_LIVE_ENABLED;
+    else process.env.CRYPTO_WICK_LIVE_ENABLED = previous;
+  });
+  const now = Date.now();
+  testContext.mock.method(Date, 'now', () => now);
+  for (const [asset, remainingMs, shouldEnter] of [
+    ['DOGE', 178_885, false], ['DOGE', 120_001, false], ['DOGE', 120_000, true],
+    ['DOGE', 119_000, true], ['DOGE', 0, false], ['XRP', 178_885, true],
+  ]) {
+    const target = .05474;
+    const f = fixture({ liveWick: true, selectLateStage: () => null });
+    const ctx = f.ctx(asset);
+    ctx.s.ticker = 'KX' + asset + '15M-TEST';
+    ctx.s.marketCloseTs = now + remainingMs;
+    ctx.getReferenceHistory = () => Array.from({ length: 601 }, (_, i) => ({
+      sourceTs: now - (600 - i) * 200, price: target - .000186,
+    }));
+    f.api.getMarket = async ticker => ({
+      ticker, status: 'open', strike_type: 'greater_or_equal', floor_strike: target, exchange_index: 2,
+      open_time: new Date(ctx.s.marketCloseTs - 900_000).toISOString(),
+      close_time: new Date(ctx.s.marketCloseTs).toISOString(),
+    });
+    f.api.getMarketOrderbook = async () => ({ orderbook_fp: { yes_dollars: [['0.0490', '100.00']], no_dollars: [] } });
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, shouldEnter ? 1 : 0, JSON.stringify({ asset, remainingMs, logs: f.logs }));
+  }
+});
+
 test('live order book aborts at its freshness deadline and records why',async()=>{
   const {setTimeout:wait}=await import('node:timers/promises');
   const shared={WTI:{ticker:'KXWTI15M-TEST',lastQuoteMessageTs:1}};
