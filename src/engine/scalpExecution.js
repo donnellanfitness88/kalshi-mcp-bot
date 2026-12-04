@@ -48,6 +48,7 @@ const btcChartConfirmationMs = 5000;
 const btcChartSetupWindowMs = 90000;
 const btcChartMaxReferenceGapMs = 1500;
 const btcChartMinEntryPrice = 0.05;
+const copperEntryWindowSeconds = 135;
 const wickStage = Object.freeze({id:'wick_5s',minPrice:0.90});
 const fallingNinetyStage = Object.freeze({id:'falling_90_cushion_trend',budget:FALLING_NINETY_BUDGET});
 const wickAsset = asset => asset==='BTC' || isPythLateMarket(asset) || isCryptoWick(asset);
@@ -926,9 +927,10 @@ export function createScalpExecutor(deps = {}) {
     const cryptoWick = isCryptoWick(asset);
     if (cryptoWick && (!wick || !cryptoWickEnabled())) return;
     const entryWindowOpen = () => {
-      if (asset !== 'EURUSD' && asset !== 'USDJPY' && !cryptoWick) return true;
+      if (asset !== 'COPPER' && asset !== 'EURUSD' && asset !== 'USDJPY' && !cryptoWick) return true;
       const seconds = remainingSeconds(s);
-      return seconds > 0 && seconds <= 120;
+      const maximumSeconds = asset === 'COPPER' ? copperEntryWindowSeconds : 120;
+      return seconds > 0 && seconds <= maximumSeconds;
     };
     if (!entryWindowOpen()) return;
     const originalTicker = s.ticker;
@@ -1157,11 +1159,13 @@ export function createScalpExecutor(deps = {}) {
     const direction=side==='yes'?'UP':'DOWN';
     const eligible=()=>{
       const now=Date.now(), age=now-signal.at, ledger=lateStages[ticker];
-      if (remainingSeconds(s,now) > 300) return false;
+      const seconds = remainingSeconds(s, now);
+      const maximumSeconds = asset === 'COPPER' ? copperEntryWindowSeconds : 300;
+      if (!(seconds > 0 && seconds <= maximumSeconds)) return false;
       // A fresh executable quote is required below. The observer sample only
       // supplies the recent direction of the ask.
       return Number.isFinite(age) && age>=0 && age<=10000 && ctx.getFallingNinetySignal()===signal &&
-        s.ticker===ticker && remainingSeconds(s,now)>0 && !s.activeTrade &&
+        s.ticker===ticker && !s.activeTrade &&
         !ledger?.closed && !ledger?.spent && !ledger?.attempted.includes(fallingNinetyStage.id) &&
         (!ledger || ledger.side===side) && compatibleHoldings(s,'LATE_SETTLEMENT',false);
     };

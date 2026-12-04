@@ -657,6 +657,7 @@ test('falling 90-cent live entries use the 300 budget, recheck reference and do 
   await blocked.f.executor.tick(blocked.ctx);
   assert.equal(blocked.f.requests.length,0);
   const zero=setup('COPPER',{zeroFill:true});
+  zero.s.marketCloseTs=Date.now()+135000;
   await zero.f.executor.tick(zero.ctx);
   zero.f.executor.restore(zero.f.saved());
   await zero.f.executor.tick(zero.ctx);
@@ -674,10 +675,14 @@ test('falling 90-cent live entries use the 300 budget, recheck reference and do 
   assert.equal(wrongPrice.f.requests.length,0);
 });
 
-test('copper wick requires the crossing cushion for 60 seconds after a projected crossing warning', async testContext => {
+test('copper wick respects its entry cutoff and the 60-second projected crossing cushion', async testContext => {
   const now = Date.now();
   testContext.mock.method(Date, 'now', () => now);
-  for (const { cushion, ageMs, blocked, reason = 'SHRINK_PROJECTED_CROSSING', earlierWarning = false } of [
+  for (const { cushion, ageMs, blocked, reason = 'SHRINK_PROJECTED_CROSSING', earlierWarning = false,
+    remainingMs = 135_000 } of [
+    { cushion: .0085, ageMs: 15_646, blocked: true, remainingMs: 163_154 },
+    { cushion: .0085, ageMs: 15_646, blocked: true, remainingMs: 135_001 },
+    { cushion: .0085, ageMs: 15_646, blocked: false, remainingMs: 135_000 },
     { cushion: .003, ageMs: 13_655, blocked: true },
     { cushion: .0055, ageMs: 41_728, blocked: true },
     { cushion: .0055, ageMs: 60_000, blocked: true },
@@ -689,7 +694,7 @@ test('copper wick requires the crossing cushion for 60 seconds after a projected
     const f = fixture({ liveWick: true, selectLateStage: () => null });
     const ctx = f.ctx('COPPER');
     const { ticker } = ctx.s;
-    ctx.s.marketCloseTs = now + 139_145;
+    ctx.s.marketCloseTs = now + remainingMs;
     ctx.s.yesAsk = .93;
     ctx.s.yesBid = .92;
     ctx.s.yesAskSize = 100;
@@ -706,7 +711,7 @@ test('copper wick requires the crossing cushion for 60 seconds after a projected
     } });
     await f.executor.tick(ctx);
     assert.equal(f.requests.length, blocked ? 0 : 1, JSON.stringify(f.logs));
-    if (blocked) {
+    if (blocked && remainingMs <= 135_000) {
       const log = f.logs.find(event => event.reason === 'COPPER_WICK_PROJECTED_CROSSING_CUSHION_TOO_SMALL');
       assert.equal(log?.shrinkingGuard.minimumCushion, .006);
       assert.equal(log?.shrinkingGuard.warningAgeMs, ageMs);
@@ -714,20 +719,20 @@ test('copper wick requires the crossing cushion for 60 seconds after a projected
   }
 });
 
-test('falling 90-cent entries open at five minutes on every live market',async testContext=>{
+test('falling 90-cent entries respect the Copper 2:15 and other five-minute cutoffs',async testContext=>{
   const now=Date.now();
   testContext.mock.method(Date,'now',()=>now);
-  for(const asset of ['WTI','COPPER','USDCAD']){
+  for(const [asset, windowMs] of [['WTI', 300_000], ['COPPER', 135_000], ['USDCAD', 300_000]]){
     const f=fixture(),ctx=f.ctx(asset);
     const signal={ticker:ctx.s.ticker,at:now,side:'yes',target:2000,direction:'falling'};
     ctx.getFallingNinetySignal=()=>signal;
     f.proxy.snapshot=()=>({status:'FRESH_PROXY',estimatedCushion:.06,
       movement:{15:{cushionChange:.001},60:{cushionChange:.001}}});
-    ctx.s.marketCloseTs=now+300001;
+    ctx.s.marketCloseTs=now+windowMs+1;
     await f.executor.tick(ctx);
     assert.equal(f.requests.length,0,asset);
 
-    ctx.s.marketCloseTs=now+300000;
+    ctx.s.marketCloseTs=now+windowMs;
     await f.executor.tick(ctx);
     assert.equal(f.requests.length,1,JSON.stringify(f.logs));
   }
