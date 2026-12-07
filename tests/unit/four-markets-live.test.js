@@ -1037,7 +1037,7 @@ test('USD/JPY wick requires 1.5 pips on either side before and after account che
 
 test('markets added after November 27 cannot submit fresh orders',async()=>{
   const f=fixture({liveWick:true});
-  for(const asset of ['GBPUSD','AUDUSD','BRENT','PLATINUM','USDMXN']){
+  for(const asset of ['GBPUSD','AUDUSD','PLATINUM','USDMXN']){
     const ctx=f.ctx(asset);
     ctx.s.marketCloseTs=Date.now()+75000;
     ctx.s.yesAsk=.97;
@@ -1045,6 +1045,29 @@ test('markets added after November 27 cannot submit fresh orders',async()=>{
     await f.executor.tick(ctx);
   }
   assert.equal(f.requests.length,0);
+});
+
+test('Brent live wick requires the two-minute window and a five-second five-cent cushion', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [remainingMs, heldMs, cushion, shouldEnter] of [
+    [120_001, 60_000, .05, false],
+    [120_000, 4_800, .05, false],
+    [120_000, 60_000, .049, false],
+    [120_000, 5_000, .05, true],
+    [30_000, 60_000, .05, false],
+  ]) {
+    const f = fixture({ liveWick: true, selectLateStage: () => null });
+    const ctx = f.ctx('BRENT');
+    ctx.s.marketCloseTs = now + remainingMs;
+    f.proxy.history.BRENT = Array.from({ length: 1001 }, (_, i) => {
+      const age = (1000 - i) * 200;
+      return { sourceAt: now - age, price: 2000 + (age <= heldMs ? cushion : .049) };
+    });
+    f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price: 2000 + cushion });
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, Number(shouldEnter), JSON.stringify(f.logs));
+  }
 });
 
 test('EUR/USD and USD/JPY wick and ladder entries open at two minutes',async testContext=>{

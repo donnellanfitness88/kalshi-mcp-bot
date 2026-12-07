@@ -68,7 +68,7 @@ export class LiveLateMarketData {
   }
 
   canSampleFalling(asset) {
-    return isPilotWick(asset) && fallingNinetyEnabled() &&
+    return asset !== 'BRENT' && isPilotWick(asset) && fallingNinetyEnabled() &&
       this.proxy?.snapshot(asset,null,null)?.status==='FRESH_PROXY';
   }
 

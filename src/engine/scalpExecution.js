@@ -421,7 +421,9 @@ export function createScalpExecutor(deps = {}) {
     const rows = isPythLateMarket(ctx.asset)
       ? ctx.proxy.history[ctx.asset].map(p=>({sourceTs:Math.trunc(p.sourceAt),price:p.price}))
       : getReferenceHistory(ctx.asset);
-    const floor = checked.crossingWickMinimum ?? distance.minimumDistance;
+    const floor = ctx.asset === 'BRENT'
+      ? Math.max(pilot.minimumCushion, checked.crossingWickMinimum ?? 0) - 1e-9
+      : checked.crossingWickMinimum ?? distance.minimumDistance;
     const metrics = wickMetrics(rows, now, distance.target, distance.side==='yes'?1:-1, ctx.s.marketCloseTs, floor, onHistoryFailure, maxHistoryGapMs);
     if (!(metrics?.heldMs >= 5000)) {
       const blocked={...checked,allowed:false,reason:'WICK_HOLD_UNCONFIRMED'};
@@ -920,6 +922,7 @@ export function createScalpExecutor(deps = {}) {
   }
   async function enter(ctx, wick = false) {
     const { asset, s } = ctx;
+    if (asset === 'BRENT' && process.env.BRENT_WICK_LIVE_ENABLED === 'false') return;
     if (isWickOnly(asset)) return; // Later-added markets remain available for observation and settlement.
     if (process.env.SCALP_ENABLED !== 'true' || !s.farmArmed || shared.disabledAssets.includes(asset)) return;
     const pythLate = isPythLateMarket(asset);
@@ -928,7 +931,7 @@ export function createScalpExecutor(deps = {}) {
     const cryptoWick = isCryptoWick(asset);
     if (cryptoWick && (!wick || !cryptoWickEnabled())) return;
     const entryWindowOpen = () => {
-      if (asset !== 'COPPER' && asset !== 'USDCAD' && asset !== 'EURUSD' && asset !== 'USDJPY' && !cryptoWick) return true;
+      if (asset !== 'COPPER' && asset !== 'BRENT' && asset !== 'USDCAD' && asset !== 'EURUSD' && asset !== 'USDJPY' && !cryptoWick) return true;
       const seconds = remainingSeconds(s);
       const maximumSeconds = asset === 'COPPER' ? copperEntryWindowSeconds :
         asset === 'USDCAD' ? usdCadEntryWindowSeconds : 120;
@@ -1152,7 +1155,7 @@ export function createScalpExecutor(deps = {}) {
   }
   async function enterFallingNinety(ctx) {
     const {asset,s}=ctx;
-    if (!isPilotWick(asset) || !fourMarketsEnabled() || !fallingNinetyEnabled() ||
+    if (asset === 'BRENT' || !isPilotWick(asset) || !fourMarketsEnabled() || !fallingNinetyEnabled() ||
         process.env.SCALP_ENABLED!=='true' || !s.farmArmed || simulated() ||
         shared.disabledAssets.includes(asset) || !ctx.refreshQuote) return;
     const signal=ctx.getFallingNinetySignal?.();

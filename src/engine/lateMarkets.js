@@ -1,5 +1,6 @@
 import { CRYPTO_WICK_ASSETS } from './cryptoWickTiers.js';
 export const PILOT_WICK_MARKETS = Object.freeze({
+  BRENT: {series:'KXBRENT15M', exchangeIndex:2, minimumCushion:0.05, repeatedCrossingCushion:0.05},
   WTI: {series:'KXWTI15M', exchangeIndex:2, minimumCushion:0.05, repeatedCrossingCushion:0.10},
   COPPER: {series:'KXCOPPER15M', exchangeIndex:2, minimumCushion:0.003, repeatedCrossingCushion:0.006},
   USDCAD: {series:'KXUSDCAD15M', exchangeIndex:0, minimumCushion:0.00015, repeatedCrossingCushion:0.00030}
@@ -20,7 +21,6 @@ export const FX_WICK_MARKETS = Object.freeze({
 export const isFxWick = asset => Object.hasOwn(FX_WICK_MARKETS,asset);
 
 export const OBSERVER_WICK_MARKETS = Object.freeze({
-  BRENT: {series:'KXBRENT15M',exchangeIndex:2,minimumCushion:0.05},
   PLATINUM: {series:'KXPLATINUM15M',exchangeIndex:2,minimumCushion:1.50},
   USDMXN: {series:'KXUSDMXN15M',exchangeIndex:0,minimumCushion:0.0035}, // 35 pips.
 });

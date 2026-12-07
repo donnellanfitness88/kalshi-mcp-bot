@@ -447,7 +447,10 @@ export async function startClock() {
       console.log(`[Clock] SIM OVERRIDE active — paper balance $${state.paperBalance.toFixed(2)}`);
     }
     if (Array.isArray(override.disabledAssets) && override.disabledAssets.length) {
-      state.disabledAssets = [...new Set([...state.disabledAssets, ...override.disabledAssets.map(a => a.toUpperCase())])];
+      // Remove Brent's persisted paper-only pause for the live wick rollout.
+      const disabled = override.disabledAssets.map(asset => asset.toUpperCase())
+        .filter(asset => asset !== 'BRENT' || process.env.BRENT_WICK_LIVE_ENABLED === 'false');
+      state.disabledAssets = [...new Set([...state.disabledAssets, ...disabled])];
       console.log(`[Clock] Disabled assets: ${state.disabledAssets.join(', ')}`);
     }
   } catch {}
