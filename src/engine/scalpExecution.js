@@ -931,7 +931,7 @@ export function createScalpExecutor(deps = {}) {
     const cryptoWick = isCryptoWick(asset);
     if (cryptoWick && (!wick || !cryptoWickEnabled())) return;
     const entryWindowOpen = () => {
-      if (asset !== 'COPPER' && asset !== 'BRENT' && asset !== 'USDCAD' && asset !== 'EURUSD' && asset !== 'USDJPY' && !cryptoWick) return true;
+      if (asset !== 'COPPER' && asset !== 'BRENT' && asset !== 'USDCAD' && asset !== 'EURUSD' && asset !== 'USDJPY' && !cryptoWick && !(wick && asset === 'GOLD')) return true;
       const seconds = remainingSeconds(s);
       const maximumSeconds = asset === 'COPPER' ? copperEntryWindowSeconds :
         asset === 'USDCAD' ? usdCadEntryWindowSeconds : 120;
@@ -946,7 +946,7 @@ export function createScalpExecutor(deps = {}) {
       const beforeEntryCutoff = seconds > (pilot ? PILOT_WICK_CUTOFF_SECONDS : 0);
       if (!beforeEntryCutoff) return false;
       if (asset === 'WTI') return seconds <= 90;
-      if (asset === 'GOLD' || asset === 'SILVER') return seconds <= 150;
+      if (asset === 'SILVER') return seconds <= 150;
       return seconds < 180;
     };
     if (wick && (!wickAsset(asset) || !wickWindowOpen() || !originalTicker ||

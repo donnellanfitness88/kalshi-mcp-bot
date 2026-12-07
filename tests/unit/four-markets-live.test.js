@@ -1047,6 +1047,28 @@ test('markets added after November 27 cannot submit fresh orders',async()=>{
   assert.equal(f.requests.length,0);
 });
 
+test('Gold wick entries open at exactly two minutes', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const f = fixture({ liveWick: true, selectLateStage: () => null });
+  const ctx = f.ctx('GOLD');
+  ctx.s.yesAsk = .94;
+  ctx.s.yesBid = .93;
+  f.proxy.history.GOLD = Array.from({ length: 1001 }, (_, i) => ({
+    sourceAt: now - (1000 - i) * 200,
+    price: 2010,
+  }));
+  f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price: 2010 });
+
+  ctx.s.marketCloseTs = now + 120_001;
+  await f.executor.tick(ctx);
+  assert.equal(f.requests.length, 0);
+
+  ctx.s.marketCloseTs = now + 120_000;
+  await f.executor.tick(ctx);
+  assert.equal(f.requests.length, 1, JSON.stringify(f.logs));
+});
+
 test('Brent live wick requires the two-minute window and a five-second five-cent cushion', async t => {
   const now = Date.now();
   t.mock.method(Date, 'now', () => now);
