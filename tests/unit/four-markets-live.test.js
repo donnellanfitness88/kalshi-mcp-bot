@@ -719,10 +719,33 @@ test('copper wick respects its entry cutoff and the 60-second projected crossing
   }
 });
 
-test('falling 90-cent entries respect the Copper 2:15 and other five-minute cutoffs',async testContext=>{
+test('USD/CAD wick entries open at exactly two minutes', async testContext => {
+  const now = Date.now();
+  testContext.mock.method(Date, 'now', () => now);
+  const f = fixture({ liveWick: true, selectLateStage: () => null });
+  const ctx = f.ctx('USDCAD');
+  ctx.s.yesAsk = .93;
+  ctx.s.yesBid = .92;
+  ctx.s.yesAskSize = 100;
+  f.proxy.history.USDCAD = Array.from({ length: 1551 }, (_, i) => ({
+    sourceAt: now - (1550 - i) * 200,
+    price: 2000.01,
+  }));
+  f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price: 2000.01 });
+
+  ctx.s.marketCloseTs = now + 120_001;
+  await f.executor.tick(ctx);
+  assert.equal(f.requests.length, 0);
+
+  ctx.s.marketCloseTs = now + 120_000;
+  await f.executor.tick(ctx);
+  assert.equal(f.requests.length, 1, JSON.stringify(f.logs));
+});
+
+test('falling 90-cent entries respect the USD/CAD, Copper and default cutoffs',async testContext=>{
   const now=Date.now();
   testContext.mock.method(Date,'now',()=>now);
-  for(const [asset, windowMs] of [['WTI', 300_000], ['COPPER', 135_000], ['USDCAD', 300_000]]){
+  for(const [asset, windowMs] of [['WTI', 300_000], ['COPPER', 135_000], ['USDCAD', 120_000]]){
     const f=fixture(),ctx=f.ctx(asset);
     const signal={ticker:ctx.s.ticker,at:now,side:'yes',target:2000,direction:'falling'};
     ctx.getFallingNinetySignal=()=>signal;

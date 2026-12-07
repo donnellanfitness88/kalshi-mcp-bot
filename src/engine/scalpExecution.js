@@ -49,6 +49,7 @@ const btcChartSetupWindowMs = 90000;
 const btcChartMaxReferenceGapMs = 1500;
 const btcChartMinEntryPrice = 0.05;
 const copperEntryWindowSeconds = 135;
+const usdCadEntryWindowSeconds = 120;
 const wickStage = Object.freeze({id:'wick_5s',minPrice:0.90});
 const fallingNinetyStage = Object.freeze({id:'falling_90_cushion_trend',budget:FALLING_NINETY_BUDGET});
 const wickAsset = asset => asset==='BTC' || isPythLateMarket(asset) || isCryptoWick(asset);
@@ -927,9 +928,10 @@ export function createScalpExecutor(deps = {}) {
     const cryptoWick = isCryptoWick(asset);
     if (cryptoWick && (!wick || !cryptoWickEnabled())) return;
     const entryWindowOpen = () => {
-      if (asset !== 'COPPER' && asset !== 'EURUSD' && asset !== 'USDJPY' && !cryptoWick) return true;
+      if (asset !== 'COPPER' && asset !== 'USDCAD' && asset !== 'EURUSD' && asset !== 'USDJPY' && !cryptoWick) return true;
       const seconds = remainingSeconds(s);
-      const maximumSeconds = asset === 'COPPER' ? copperEntryWindowSeconds : 120;
+      const maximumSeconds = asset === 'COPPER' ? copperEntryWindowSeconds :
+        asset === 'USDCAD' ? usdCadEntryWindowSeconds : 120;
       return seconds > 0 && seconds <= maximumSeconds;
     };
     if (!entryWindowOpen()) return;
@@ -941,7 +943,7 @@ export function createScalpExecutor(deps = {}) {
       const beforeEntryCutoff = seconds > (pilot ? PILOT_WICK_CUTOFF_SECONDS : 0);
       if (!beforeEntryCutoff) return false;
       if (asset === 'WTI') return seconds <= 90;
-      if (asset === 'GOLD' || asset === 'SILVER' || asset === 'USDCAD') return seconds <= 150;
+      if (asset === 'GOLD' || asset === 'SILVER') return seconds <= 150;
       return seconds < 180;
     };
     if (wick && (!wickAsset(asset) || !wickWindowOpen() || !originalTicker ||
@@ -1160,7 +1162,8 @@ export function createScalpExecutor(deps = {}) {
     const eligible=()=>{
       const now=Date.now(), age=now-signal.at, ledger=lateStages[ticker];
       const seconds = remainingSeconds(s, now);
-      const maximumSeconds = asset === 'COPPER' ? copperEntryWindowSeconds : 300;
+      const maximumSeconds = asset === 'COPPER' ? copperEntryWindowSeconds :
+        asset === 'USDCAD' ? usdCadEntryWindowSeconds : 300;
       if (!(seconds > 0 && seconds <= maximumSeconds)) return false;
       // A fresh executable quote is required below. The observer sample only
       // supplies the recent direction of the ask.
