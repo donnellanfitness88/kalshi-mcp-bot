@@ -57,3 +57,52 @@ test('underdog-only observer persists and settles windows with zero qualifying e
   assert.deepEqual(events[0].models, {});
   assert.equal(observer.state.markets[market.ticker].result, 'yes');
 });
+
+test('favorite bid rejection uses the opposite ask outside the original price band', () => {
+  for (const [side, startBid, triggerBid, expectedAsk] of [
+    ['yes', .92, .88, .12],
+    ['no', .95, .79, .21],
+    ['yes', .99, .96, .04],
+  ]) {
+    const market = row();
+    const first = close - 60000;
+    const book = bid => ({
+      [side]: { price: bid + .01, size: 100 },
+      [side === 'yes' ? 'no' : 'yes']: { price: Math.round((1 - bid) * 100) / 100, size: 100 },
+      [side + 'Bid']: bid,
+    });
+    observeUnderdog(market, book(startBid), proxy(2, -.1), first);
+    observeUnderdog(market, book(triggerBid), proxy(2, 0), first + 2000);
+    assert.equal(market.underdogStudy.plans.favoriteBidRejection, undefined);
+    observeUnderdog(market, book(triggerBid), proxy(1, -.1), first + 5000);
+    observeUnderdog(market, book(triggerBid - .02), proxy(.8, -.3), first + 10000);
+    const entry = market.underdogStudy.plans.favoriteBidRejection;
+    assert.equal(entry.at, first + 5000);
+    assert.equal(entry.price, expectedAsk);
+    assert.equal(entry.priorFavoriteBid, startBid);
+    assert.ok(entry.estimatedCost <= 1);
+  }
+});
+
+test('favorite bid rejection rejects an old bid and a reference already across the strike', () => {
+  const market = row();
+  const first = close - 60000;
+  observeUnderdog(market, quotes(.94, .95), proxy(2, .1), first);
+  observeUnderdog(market, quotes(.88, .90), proxy(-.1, -.3), first + 5000);
+  observeUnderdog(market, quotes(.88, .90), proxy(.1, -.3), first + 15001);
+  assert.equal(market.underdogStudy.plans.favoriteBidRejection, undefined);
+});
+
+test('favorite bid rejection can buy at one cent after the dip if the cushion is still fading', () => {
+  const market = row();
+  const first = close - 60000;
+  observeUnderdog(market, quotes(.98, .99), proxy(2, .1), first);
+  observeUnderdog(market, quotes(.94, .95, .5), proxy(1, -.1), first + 5000);
+  observeUnderdog(market, { ...quotes(.99, 1), no: { price: .01, size: 100 } },
+    proxy(.8, -.2), first + 10000);
+  const entry = market.underdogStudy.plans.favoriteBidRejection;
+  assert.equal(entry.price, .01);
+  assert.equal(entry.rejectedFavoriteBid, .94);
+  assert.equal(entry.rejectionAt, first + 5000);
+  assert.ok(entry.estimatedCost <= 1);
+});

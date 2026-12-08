@@ -117,6 +117,39 @@ export function observeUnderdog(row, book, proxy, at) {
   study.recentBids = [...recent, { at, yes: book.yesBid, no: book.noBid }];
 
   if (row.feeType !== 'quadratic') return;
+  if (!study.plans.favoriteBidRejection) {
+    for (const favorite of ['yes', 'no']) {
+      const bid = book[favorite + 'Bid'];
+      if (!Number.isFinite(bid)) continue;
+      let peak = null, rejection = null;
+      for (const sample of study.recentBids) {
+        const price = sample[favorite];
+        if (!Number.isFinite(price)) continue;
+        if (peak && peak[favorite] - price >= .03 - 1e-9) rejection = { peak, sample };
+        if (price >= .90 && (!peak || price > peak[favorite])) peak = sample;
+      }
+      if (!rejection) continue;
+
+      const reference = proxy?.snapshot(row.asset, row.target, favorite);
+      const cushion = reference?.estimatedCushion;
+      const change15 = reference?.movement?.[15]?.cushionChange;
+      if (reference?.status !== 'FRESH_PROXY' || !(cushion > 0) ||
+          !Number.isFinite(change15) || change15 >= -1e-9) continue;
+
+      const side = favorite === 'yes' ? 'no' : 'yes';
+      const plan = estimateMetalEntry({ book, side, feeMultiplier: row.feeMultiplier,
+        stage: { minPrice: .01, budget: UNDERDOG_BUDGET } });
+      if (!plan) continue;
+
+      study.plans.favoriteBidRejection = {
+        ...plan, at, secondsRemaining, favorite, favoriteBid: bid,
+        priorFavoriteBid: rejection.peak[favorite], priorBidAt: rejection.peak.at,
+        rejectedFavoriteBid: rejection.sample[favorite], rejectionAt: rejection.sample.at, cushion, change15,
+      };
+      break;
+    }
+  }
+
   const favorite = ['yes', 'no'].find(side => book[side]?.price >= .90 && book[side]?.price <= .97);
   if (!favorite) return;
   const side = favorite === 'yes' ? 'no' : 'yes';
