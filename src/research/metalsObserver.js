@@ -1,3 +1,4 @@
+import { CompletedMinuteCandles, observeChartReading, chartReadingSettlement } from './oneMinuteChartStudy.js';
 import { observeSettlementDecision, settleSettlementDecision } from './settlementDecisionStudy.js';
 import { PullbackHistory, observeWick, updateWickTotals, wickMetrics, wickOutcome } from './btcWickStudy.js';
 import { entryCrossingBuffer } from '../engine/silverEntryBuffer.js';
@@ -20,7 +21,9 @@ const PAPER_MARKETS = {...ADDITIONAL_PAPER_MARKETS, WTI: 'KXWTI15M', COPPER: 'KX
 const PAPER_WICK_BUDGET = 300;
 const UNDERDOG_BUDGET = 1;
 const OBSERVED_MARKETS = {...METALS,...PAPER_MARKETS};
+const READABLE_MARKETS = {...OBSERVED_MARKETS, BTC:'KXBTC15M'};
 const SERIES_PATTERN = Object.values(OBSERVED_MARKETS).join('|');
+const BTC_CHART_ROUTE = /^\/(?:series\/KXBTC15M|markets\/KXBTC15M-[A-Z0-9-]+(?:\/orderbook[?]depth=1)?)$/;
 const SERIES_ROUTE = new RegExp('^/series/(?:'+SERIES_PATTERN+')$');
 const OBSERVED_TICKER = new RegExp('^(?:'+SERIES_PATTERN+')-[A-Z0-9-]+$');
 const MARKET_ROUTE = new RegExp('^/markets/(?:'+SERIES_PATTERN+')-[A-Z0-9-]+(?:/orderbook[?]depth=1)?$');
@@ -70,7 +73,7 @@ export const metalsStage = seconds => Number.isFinite(seconds) && seconds > 0
 
 export function activeMetalMarket(markets, asset, now) {
   return (Array.isArray(markets) ? markets : []).filter(m =>
-    typeof m.ticker === 'string' && m.ticker.startsWith(OBSERVED_MARKETS[asset] + '-') &&
+    typeof m.ticker === 'string' && Object.hasOwn(READABLE_MARKETS,asset) && m.ticker.startsWith(READABLE_MARKETS[asset] + '-') &&
     ['open', 'active'].includes(m.status) && Date.parse(m.open_time) <= now &&
     Date.parse(m.close_time) > now && Date.parse(m.close_time) - Date.parse(m.open_time) === 900000)
     .sort((a,b) => Date.parse(a.close_time) - Date.parse(b.close_time))[0] ?? null;
@@ -256,13 +259,14 @@ function wtiRecoverySettlement(row) {
 }
 
 // Restrict the network adapter itself to public GET market/series endpoints.
-export async function publicMetalRead(route, {signal} = {}) {
-  const exact = SERIES_ROUTE.test(route) || MARKET_ROUTE.test(route);
+export async function publicMetalRead(route, {signal, allowBtcChart=false} = {}) {
+  const exact = SERIES_ROUTE.test(route) || MARKET_ROUTE.test(route) ||
+    (allowBtcChart && BTC_CHART_ROUTE.test(route));
   let discovery=false;
   if(route.startsWith('/markets?')) {
     const q=new URLSearchParams(route.slice('/markets?'.length));
     discovery=[...q.keys()].length===3 && [...q.keys()].every(k=>['series_ticker','status','limit'].includes(k)) &&
-      Object.values(OBSERVED_MARKETS).includes(q.get('series_ticker')) && q.get('status')==='open' && q.get('limit')==='100';
+      Object.values(allowBtcChart ? READABLE_MARKETS : OBSERVED_MARKETS).includes(q.get('series_ticker')) && q.get('status')==='open' && q.get('limit')==='100';
   }
   let batch=false;
   if(route.startsWith('/markets/orderbooks?')) {
@@ -298,14 +302,16 @@ export class MetalsObserver {
   constructor({read=publicMetalRead, store=fileObserverStore(), now=Date.now, proxy=null,
     paperMarkets={WTI:PAPER_MARKETS.WTI,COPPER:PAPER_MARKETS.COPPER,USDCAD:PAPER_MARKETS.USDCAD},
     underdogEnabled=false, underdogOnlyAssets=[], decisionStudyEnabled=false,
+    chartStudyEnabled=false, btcChartHistory=null,
     log=event=>console.log('[METALS_OBSERVER] '+JSON.stringify(event))}={}) {
-    Object.assign(this,{read,store,now,log,proxy,paperMarkets,underdogEnabled,underdogOnlyAssets,decisionStudyEnabled});
+    Object.assign(this,{read,store,now,log,proxy,paperMarkets,underdogEnabled,underdogOnlyAssets,decisionStudyEnabled,chartStudyEnabled,btcChartHistory});
     this.startedAt=this.now();
     this.state=store.load() ?? {version:1, markets:{}, totals:{}};
     if(this.state.version!==1 || !this.state.markets || !this.state.totals) throw new Error('Invalid metals observer journal');
     this.current={}; this.nextDiscovery={}; this.nextTargetRead={}; this.nextSettlement=0; this.series={}; this.busy=false;
     this.paperWaitingForProxy=new Set();
     this.fallingNinetySignals=new Map();
+    this.chartCandles=new Map();
   }
   emit(event) { this.log({at:this.now(), observationOnly:true, ...event}); }
   persist(next, event) {
@@ -317,13 +323,13 @@ export class MetalsObserver {
     if(now < (this.nextDiscovery[asset] ?? 0)) return;
     this.nextDiscovery[asset]=now+60000;
     if(!this.series[asset]) {
-      const {series}=await this.read('/series/'+OBSERVED_MARKETS[asset]);
-      if(series?.ticker!==OBSERVED_MARKETS[asset] || series.frequency!=='fifteen_min') throw new Error('Unexpected metals series');
+      const {series}=await this.read('/series/'+READABLE_MARKETS[asset]);
+      if(series?.ticker!==READABLE_MARKETS[asset] || series.frequency!=='fifteen_min') throw new Error('Unexpected metals series');
       this.series[asset]=series;
       this.emit({event:'SERIES',asset,feeType:series.fee_type,feeMultiplier:series.fee_multiplier,
         settlementSources:series.settlement_sources});
     }
-    const data=await this.read('/markets?'+new URLSearchParams({series_ticker:OBSERVED_MARKETS[asset],status:'open',limit:100}));
+    const data=await this.read('/markets?'+new URLSearchParams({series_ticker:READABLE_MARKETS[asset],status:'open',limit:100}));
     const market=activeMetalMarket(data.markets,asset,this.now());
     this.current[asset]=market;
     if(!market) { this.emit({event:'NO_OPEN_MARKET',asset}); return; }
@@ -349,13 +355,26 @@ export class MetalsObserver {
   }
   recordDecisionPass(ticker, at, reason) {
     const row = this.state.markets[ticker];
-    if (!this.decisionStudyEnabled || !row || Date.parse(row.closeTime) - at > 180_000) return;
+    if (!this.decisionStudyEnabled || !row || row.asset === 'BTC' || Date.parse(row.closeTime) - at > 180_000) return;
     const next = structuredClone(this.state);
     this.observeDecision(next.markets[ticker], null, at, reason);
     this.persist(next);
   }
+  collectChartCandles(asset) {
+    if (!this.chartStudyEnabled) return;
+    if (!this.chartCandles.has(asset)) this.chartCandles.set(asset, new CompletedMinuteCandles());
+    const candles = this.chartCandles.get(asset);
+    const history = asset === 'BTC' ? this.btcChartHistory?.() : this.proxy?.history?.[asset];
+    candles.ingest(history, this.now());
+  }
+  observeChart(row, book, at) {
+    if (this.chartStudyEnabled) {
+      observeChartReading({row, book, at, candles:this.chartCandles.get(row.asset), estimate:estimateMetalEntry});
+    }
+  }
   async observe(asset) {
     const paperOnly=Object.hasOwn(PAPER_MARKETS,asset);
+    const chartOnly=asset==='BTC';
     const underdogOnly=this.underdogOnlyAssets.includes(asset);
     const market=this.current[asset];
     if(!market) return;
@@ -374,7 +393,7 @@ export class MetalsObserver {
       if(this.paperWaitingForProxy.delete(asset))
         this.emit({event:'PAPER_BOOK_PROXY_READY',asset,ticker:market.ticker});
     }
-    if ((underdogOnly || Object.hasOwn(ADDITIONAL_PAPER_MARKETS,asset)) && seconds>180) return;
+    if ((chartOnly || underdogOnly || Object.hasOwn(ADDITIONAL_PAPER_MARKETS,asset)) && seconds>180) return;
     // Reuse the same public book read for both studies during staged windows.
     // Some newly opened markets publish their strike after initial discovery.
     // Refresh missing targets without discarding prior observations or candidates.
@@ -397,11 +416,15 @@ export class MetalsObserver {
       return;
     }
     const book=metalBook(data), currentRow=this.state.markets[market.ticker];
-    if (underdogOnly) {
-      if (!book && !this.decisionStudyEnabled) return;
+    if (chartOnly || underdogOnly) {
+      if (!book && !this.decisionStudyEnabled && !this.chartStudyEnabled) return;
       const next=structuredClone(this.state);
-      observeUnderdog(next.markets[market.ticker],book,this.proxy,at);
-      this.observeDecision(next.markets[market.ticker], book, at);
+      const row = next.markets[market.ticker];
+      if (!chartOnly) {
+        observeUnderdog(row,book,this.proxy,at);
+        this.observeDecision(row, book, at);
+      }
+      this.observeChart(row, book, at);
       this.persist(next);
       return;
     }
@@ -424,10 +447,12 @@ export class MetalsObserver {
       } else this.fallingNinetySignals.delete(asset);
     }
     const shouldObserveDecision = this.decisionStudyEnabled && seconds <= 180;
-    if(!stage && !observation && !fallingPaper && !(this.underdogEnabled && book) && !shouldObserveDecision) return;
+    const shouldObserveChart = this.chartStudyEnabled && seconds <= 180;
+    if(!stage && !observation && !fallingPaper && !(this.underdogEnabled && book) && !shouldObserveDecision && !shouldObserveChart) return;
     const next=structuredClone(this.state), row=next.markets[market.ticker];
     if(this.underdogEnabled) observeUnderdog(row,book,this.proxy,at);
     if(shouldObserveDecision) this.observeDecision(row, book, at);
+    if(shouldObserveChart) this.observeChart(row, book, at);
     if(stage && row.feeType==='quadratic') {
       const close=Date.parse(row.closeTime);
       const secondsRemaining=(close-at)/1000;
@@ -454,7 +479,7 @@ export class MetalsObserver {
       if(fallingPaper) this.emit({event:'PAPER90_FALLING_QUOTE',asset,ticker:row.ticker,...fallingPaper});
     }
     if(!stage) {
-      if(((this.underdogEnabled && book) || shouldObserveDecision) && !observation && !fallingPaper) this.persist(next);
+      if(((this.underdogEnabled && book) || shouldObserveDecision || shouldObserveChart) && !observation && !fallingPaper) this.persist(next);
       return;
     }
     const wtiRecoveryEvents=asset==='WTI'
@@ -538,9 +563,11 @@ export class MetalsObserver {
     r.result=market.result; r.settledAt=this.now(); r.expirationValue=market.expiration_value;
     const underdog = r.underdogStudy ? underdogSettlement(r) : null;
     const decision = settleSettlementDecision(next, r);
-    if (this.underdogOnlyAssets.includes(r.asset)) {
+    const chart = chartReadingSettlement(r);
+    if (r.asset === 'BTC' || this.underdogOnlyAssets.includes(r.asset)) {
       this.persistSettlement(next, underdog);
       if(decision) this.emit(decision);
+      if(chart) this.emit(chart);
       return;
     }
     r.estimatedCost=r.candidates.reduce((n,c)=>n+c.estimatedCost,0);
@@ -614,6 +641,7 @@ export class MetalsObserver {
       hypotheticalNet:r.hypotheticalNet,filtersNotEvaluated:['proximity','shrinking-cushion','account-risk','available-cash']});
     if(underdog)this.emit(underdog);
     if(decision)this.emit(decision);
+    if(chart)this.emit(chart);
     if(r.wtiRecoveryStudy)this.emit(wtiRecoverySettlement(r));
     if(wickResult)this.emit(wickResult);
     const quote=r.study90;
@@ -650,7 +678,7 @@ export class MetalsObserver {
     this.paperBusy=true;
     try {
       await Promise.all(Object.keys(this.paperMarkets).map(async asset=>{
-        try { await this.discover(asset); await this.observe(asset); }
+        try { this.collectChartCandles(asset); await this.discover(asset); await this.observe(asset); }
         catch(e) { this.emit({event:'READ_ERROR',asset,message:e.message}); }
       }));
       if (settle) {
@@ -673,13 +701,17 @@ export class MetalsObserver {
   stop() { clearInterval(this.timer); clearInterval(this.paperTimer); this.proxy?.stop(); }
 }
 
-export function startFxPaperObserver(proxy) {
+export function startFxPaperObserver(proxy, {btcChartHistory=null}={}) {
   const underdogEnabled=process.env.PAPER_UNDERDOG_ENABLED !== 'false';
-  const paperMarkets=underdogEnabled ? OBSERVED_MARKETS : ADDITIONAL_PAPER_MARKETS;
+  const chartStudyEnabled = process.env.PAPER_CHART_READING_ENABLED !== 'false';
+  const paperMarkets = underdogEnabled ? OBSERVED_MARKETS : ADDITIONAL_PAPER_MARKETS;
+  const observedMarkets = chartStudyEnabled && btcChartHistory ? {...paperMarkets, BTC:READABLE_MARKETS.BTC} : paperMarkets;
   const underdogOnlyAssets=underdogEnabled
     ? Object.keys(OBSERVED_MARKETS).filter(asset=>!Object.hasOwn(ADDITIONAL_PAPER_MARKETS,asset)) : [];
   const decisionStudyEnabled = process.env.PAPER_SETTLEMENT_DECISION_ENABLED !== 'false';
-  const observer=new MetalsObserver({proxy,paperMarkets,underdogEnabled,underdogOnlyAssets,decisionStudyEnabled,
+  const observer=new MetalsObserver({proxy,paperMarkets:observedMarkets,underdogEnabled,underdogOnlyAssets,decisionStudyEnabled,
+    chartStudyEnabled,btcChartHistory,
+    read: route => publicMetalRead(route,{allowBtcChart:Object.hasOwn(observedMarkets,'BTC')}),
     store:fileObserverStore(path.join(metalsDirectory(),'fx-paper')),
     log:event=>console.log('[FX_PAPER] '+JSON.stringify(event))});
   observer.emit({event:'STARTED',assets:ADDITIONAL_PAPER_MARKETS,wickBudget:PAPER_WICK_BUDGET,liveOrders:false});
@@ -687,6 +719,8 @@ export function startFxPaperObserver(proxy) {
     budget:UNDERDOG_BUDGET,maxSeconds:180});
   if (decisionStudyEnabled) observer.emit({event:'PAPER_DECISION_STARTED', assets:Object.keys(paperMarkets),
     maxSeconds:180, budgets:[1,10], favoriteBenchmarkBudget:300, liveOrders:false});
+  if (chartStudyEnabled) observer.emit({event:'PAPER_CHART_STARTED', assets:Object.keys(observedMarkets),
+    candleSeconds:60, maxSeconds:180, budgets:[1,10], liveOrders:false});
   const tick=()=>void observer.tickPaper({settle:true});
   tick();
   observer.paperTimer=setInterval(tick,5000);

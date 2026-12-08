@@ -1,3 +1,4 @@
+import { benchmarkFeed } from '../prices/cfBenchmarks.js';
 import { activeMetalMarket, estimateMetalEntry, publicMetalRead, startFxPaperObserver } from '../research/metalsObserver.js';
 import { MetalsProxy } from '../research/metalsProxy.js';
 import { FALLING_NINETY_BUDGET, LIVE_LATE_MARKETS, fallingNinetyEnabled, isPilotWick } from './lateMarkets.js';
@@ -111,7 +112,7 @@ export function startLiveLateMarketData() {
   // The live wick markets use these subscriptions even when paper sampling is disabled.
   data.proxy=new MetalsProxy({log:data.log,fxPaper:true,extraPaper:true}).start(process.env.PYTH_PRO_API_KEY);
   if (fxPaper) {
-    try { startFxPaperObserver(data.proxy); }
+    try { startFxPaperObserver(data.proxy, {btcChartHistory: () => benchmarkFeed.getHistory('BTC')}); }
     catch (error) { data.log({event:'FX_PAPER_START_ERROR',message:error.message}); }
   }
   void data.refreshMarkets();
