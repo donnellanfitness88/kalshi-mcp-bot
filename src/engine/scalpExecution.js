@@ -332,6 +332,13 @@ export function createScalpExecutor(deps = {}) {
       ? repeatedCrossingGuard(projected, ctx.asset, distance.side, distance.target,
           ctx.s.marketCloseTs, now, ctx.proxy?.history?.[ctx.asset], pilot?.repeatedCrossingCushion)
       : projected;
+    if (!wick && checked?.allowed && ctx.asset === 'EURUSD' && remainingSeconds(ctx.s, now) <= 60) {
+      const minimumCushion = 0.00004; // 0.4 pips.
+      if (!Number.isFinite(checked.currentCushion) || checked.currentCushion + 1e-9 < minimumCushion) {
+        return {...checked, allowed: false, reason: 'EURUSD_LADDER_CUSHION_TOO_SMALL',
+          minimumCushion};
+      }
+    }
     if (!wick && checked?.allowed && ctx.asset === 'USDJPY') {
       const usdJpyLadderMinimum = 0.014; // 1.4 pips.
       if (!Number.isFinite(checked.currentCushion) ||

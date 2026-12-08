@@ -1117,3 +1117,31 @@ test('EUR/USD and USD/JPY wick and ladder entries open at two minutes',async tes
     }
   }
 });
+
+test('EUR/USD ladder enforces the 0.4-pip floor in the final minute', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [remainingMs, cushion, price, shouldEnter] of [
+    [60_001, .00003, .95, true],
+    [60_000, .00003, .97, false],
+    [60_000, .00004, .97, true],
+    [21_000, .00003, .98, false],
+  ]) {
+    const f = fixture();
+    const ctx = f.ctx('EURUSD');
+    ctx.s.marketCloseTs = now + remainingMs;
+    ctx.s.yesAsk = price;
+    ctx.s.yesBid = price - .01;
+    const referencePrice = 2000 + cushion;
+    f.proxy.history.EURUSD = Array.from({ length: 1001 }, (_, i) => ({
+      sourceAt: now - (1000 - i) * 200,
+      price: referencePrice,
+    }));
+    f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price: referencePrice });
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, Number(shouldEnter), JSON.stringify(f.logs));
+    if (!shouldEnter) {
+      assert.ok(f.logs.some(event => event.reason === 'EURUSD_LADDER_CUSHION_TOO_SMALL'));
+    }
+  }
+});
