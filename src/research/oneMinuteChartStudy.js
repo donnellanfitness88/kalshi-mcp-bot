@@ -88,6 +88,49 @@ export function readOneMinuteChart(closed, strike) {
   return evidence;
 }
 
+const scalpNetPerContract = .03;
+const scalpMaxHoldMs = 120_000;
+const scalpCloseBufferMs = 15_000;
+const scalpBudgets = ['oneDollar', 'tenDollar'];
+
+function sampleChartScalp(study, book, candles, at, close, feeMultiplier) {
+  const signal = study.signal;
+  if (!signal || at <= signal.at || !Number.isFinite(feeMultiplier) || feeMultiplier < 0) return;
+  const bid = book[signal.side + 'Bid'];
+  // The opposite ask is derived from this bid and carries its displayed depth.
+  const bidSize = book[signal.side === 'yes' ? 'no' : 'yes']?.size;
+  const available = Math.floor(bidSize);
+  if (!(bid > 0 && bid < 1 && Number.isFinite(available) && available >= 1)) return;
+
+  const livePrice = candles?.current?.close;
+  const active = signal.read.patterns.filter(pattern => pattern.side === signal.side &&
+    signal.read.activePatterns.includes(pattern.pattern));
+  const freshReference = Number.isFinite(livePrice) && Number.isFinite(candles.lastAt) &&
+    candles.lastAt <= at && at - candles.lastAt <= 2000;
+  const invalidated = freshReference && active.length > 0 && active.every(pattern =>
+    signal.side === 'yes' ? livePrice <= pattern.invalidateAt : livePrice >= pattern.invalidateAt);
+  const timedExit = close - at <= scalpCloseBufferMs ? 'CLOSE_APPROACHING' :
+    at - signal.at >= scalpMaxHoldMs ? 'MAX_HOLD' : null;
+
+  study.scalps ??= {};
+  for (const budget of scalpBudgets) {
+    const entry = signal[budget];
+    if (!entry) continue;
+    const results = study.scalps[budget] ??= {samples: 0};
+    results.samples++;
+    const count = Math.min(entry.count, available);
+    const fee = Math.ceil(7 * feeMultiplier * count * bid * (1 - bid) - 1e-9) / 100;
+    const proceeds = count * bid - fee;
+    const realizedOnSale = proceeds - entry.estimatedCost * count / entry.count;
+    const targetHit = realizedOnSale + 1e-9 >= count * scalpNetPerContract;
+    const quote = {at, bid, bidSize, count, fee, proceeds, realizedOnSale,
+      holdSeconds: (at - signal.at) / 1000, secondsRemaining: (close - at) / 1000};
+    if (targetHit) results.profitTarget ??= {...quote, reason:'NET_PROFIT_TARGET'};
+    const reason = targetHit ? 'NET_PROFIT_TARGET' : invalidated ? 'CHART_INVALIDATED' : timedExit;
+    if (reason) results.chartManaged ??= {...quote, reason};
+  }
+}
+
 export function observeChartReading({row, book, candles, at, estimate}) {
   const close = Date.parse(row.closeTime);
   if (!(at < close && at >= close - WINDOW)) return;
@@ -97,6 +140,7 @@ export function observeChartReading({row, book, candles, at, estimate}) {
     study.lastDecision = 'BOOK_OR_FEES_UNAVAILABLE';
     return;
   }
+  sampleChartScalp(study, book, candles, at, close, row.feeMultiplier);
   const plan = (side, budget) =>
     estimate({book, side, feeMultiplier: row.feeMultiplier, stage: {minPrice: .001, budget}});
   if (study.signal && !study.nextQuote && at > study.signal.at && at - study.signal.at <= 8500) {
@@ -139,7 +183,22 @@ export function chartReadingSettlement(row) {
   if (!study) return null;
   const outcome = plan => plan && {...plan, pnl: (plan.side === row.result ? plan.count : 0) - plan.estimatedCost};
   const score = entry => entry && {...entry, oneDollar: outcome(entry.oneDollar), tenDollar: outcome(entry.tenDollar)};
+  const scalpComparison = Object.fromEntries(scalpBudgets.flatMap(budget => {
+    const entry = study.signal?.[budget];
+    if (!entry) return [];
+    const samples = study.scalps?.[budget];
+    const holdPnl = outcome(entry).pnl;
+    const scenarios = Object.fromEntries(['profitTarget', 'chartManaged'].map(name => {
+      const sale = samples?.[name];
+      if (!sale) return [name, {sale: null, pnl: holdPnl, deltaFromHold: 0}];
+      const payoutOnSold = entry.side === row.result ? sale.count : 0;
+      const deltaFromHold = sale.proceeds - payoutOnSold;
+      return [name, {sale, remainingAtSettlement: entry.count - sale.count,
+        pnl: holdPnl + deltaFromHold, deltaFromHold}];
+    }));
+    return [[budget, {holdPnl, executableQuoteSamples: samples?.samples ?? 0, ...scenarios}]];
+  }));
   return {event: 'PAPER_CHART_SETTLED', asset: row.asset, ticker: row.ticker, result: row.result,
     samples: study.samples, lastDecision: study.lastDecision, lastRead: study.lastRead,
-    signal: score(study.signal), nextQuote: score(study.nextQuote)};
+    signal: score(study.signal), nextQuote: score(study.nextQuote), scalpComparison};
 }
