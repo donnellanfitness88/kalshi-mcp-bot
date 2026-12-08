@@ -297,9 +297,11 @@ export function createScalpExecutor(deps = {}) {
   const shared = deps.state ?? state;
   const save = deps.save ?? saveJournal;
   const log = deps.log ?? (message => console.log('[SCALP] ' + JSON.stringify(message)));
-  const paperExits = createPaperExitTracker(log, lateFee);
+  const paperExits = process.env.PAPER_EXIT_TRACKING_ENABLED === 'true'
+    ? createPaperExitTracker(log, lateFee) : null;
   const trialSkippedTickers = new Map();
   function observeExitQuote({asset,s,proxy,market,book,quoteAt}) {
+    if (!paperExits) return;
     const trade = s.activeTrade;
     if (!trade || trade.sim !== false || trade.mode !== 'LATE_SETTLEMENT' ||
         market?.ticker !== trade.ticker || s.lateFeeType !== 'quadratic') return;
@@ -1445,7 +1447,7 @@ export function createScalpExecutor(deps = {}) {
       recordTradePnL(s, next.realizedNet);
       s.lastExitTime = Date.now();
     }
-    if (!held) paperExits.finish(asset,trade,null,null);
+    if (!held) paperExits?.finish(asset,trade,null,null);
     log({ event: held ? 'MANUAL_PARTIAL_EXIT_RECONCILED' : 'MANUAL_CLOSE_RECONCILED',
       asset, ticker: trade.ticker, sold: reduction.sold, remaining: held,
       saleProceeds: reduction.proceeds, saleFees: reduction.fees,
@@ -1508,7 +1510,7 @@ export function createScalpExecutor(deps = {}) {
         lateStages = saved.lateStages;
         s.activeTrade = null;
         s.lastExitTime = archivedAt;
-        paperExits.finish(asset,trade,null,null);
+        paperExits?.finish(asset,trade,null,null);
         log({ event: recoverBtc ? 'BTC_SETTLEMENT_RECONCILED' : 'EURUSD_SETTLEMENT_RECONCILED', asset, ticker: trade.ticker, result,
           otherFillCount: otherFills.length, pnl: null, sim: false });
         return;
@@ -1535,7 +1537,7 @@ export function createScalpExecutor(deps = {}) {
     s.lastExitTime = Date.now();
     log({ event: 'SETTLED', asset, ticker: trade.ticker, mode: trade.mode, result, payout,
       pnl, sim: trade.sim, strategy: trade.strategy });
-    paperExits.finish(asset,trade,result,pnl);
+    paperExits?.finish(asset,trade,result,pnl);
     if (trade.paperReversal) log({event:'PAPER_REVERSAL_SETTLED',asset,ticker:trade.ticker,result,
       ...trade.paperReversal,...reversalOutcome(trade.paperReversal,result)});
   }
