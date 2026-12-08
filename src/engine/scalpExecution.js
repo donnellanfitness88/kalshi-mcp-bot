@@ -53,6 +53,16 @@ const wtiFallingNinetyEntryWindowSeconds = 180;
 const usdCadEntryWindowSeconds = 120;
 const wickStage = Object.freeze({id:'wick_5s',minPrice:0.90});
 const fallingNinetyStage = Object.freeze({id:'falling_90_cushion_trend',budget:FALLING_NINETY_BUDGET});
+const trialWickMarkets = Object.freeze(['BTC', 'GOLD']);
+const trialLadderMarkets = Object.freeze(['BTC', 'GOLD', 'SILVER']);
+export function trialAllowsOrder(order) {
+  if (order.kind !== 'entry' || order.sim) return true;
+  if (order.mode !== 'LATE_SETTLEMENT' || order.chartSignal || order.retestSignal) return false;
+  if (order.stageId === wickStage.id) return trialWickMarkets.includes(order.asset);
+  return trialLadderMarkets.includes(order.asset) &&
+    lateStagesFor(order.asset).some(stage => stage.id === order.stageId);
+}
+
 const wickAsset = asset => asset==='BTC' || isPythLateMarket(asset) || isCryptoWick(asset);
 const wickBudgetFor = asset => {
   if (isPilotWick(asset)) return PILOT_WICK_BUDGET;
@@ -254,6 +264,7 @@ export function createScalpExecutor(deps = {}) {
   const save = deps.save ?? saveJournal;
   const log = deps.log ?? (message => console.log('[SCALP] ' + JSON.stringify(message)));
   const paperExits = createPaperExitTracker(log, lateFee);
+  const trialSkippedTickers = new Map();
   function observeExitQuote({asset,s,proxy,market,book,quoteAt}) {
     const trade = s.activeTrade;
     if (!trade || trade.sim !== false || trade.mode !== 'LATE_SETTLEMENT' ||
@@ -781,6 +792,19 @@ export function createScalpExecutor(deps = {}) {
     applyFill(p, { count, price: gross / quantity, fees });
   }
   async function submit(p) {
+    if (deps.allowOrder && !deps.allowOrder(p)) {
+      const strategy = p.stageId ?? (p.retestSignal ? btcRetestStrategy(p.retestSignal)
+        : p.chartSignal ? btcChartTrade : p.mode);
+      const key = `${p.asset}:${strategy}`;
+      if (trialSkippedTickers.get(key) !== p.body.ticker) {
+        trialSkippedTickers.set(key, p.body.ticker);
+        const yesPrice = Number(p.body.price);
+        log({event: 'TRIAL_ENTRY_SKIPPED', asset: p.asset, ticker: p.body.ticker, strategy,
+          side: p.side, price: p.side === 'yes' ? yesPrice : 1 - yesPrice,
+          proposedCount: Number(p.body.count), secondsRemaining: p.entrySecondsRemaining});
+      }
+      return;
+    }
     pending = p;
     if (p.kind === 'entry' && p.chartSignal) {
       btcChartAttemptedTickers = [...btcChartAttemptedTickers, p.body.ticker].slice(-500);
@@ -1616,6 +1640,12 @@ export function createScalpExecutor(deps = {}) {
   }
   return { tick, restore, snapshot, observeExitQuote, queueBtcWickSignal, queueBtcBearishRetest, queueBtcBullishPullback };
 }
-export const scalpExecutor = createScalpExecutor({ selectLateStage: productionLateStage, liveWick: true, getBtcMinuteRange });
-export function restoreScalpExecution() { scalpExecutor.restore(loadJournal()); }
+export const scalpExecutor = createScalpExecutor({
+  selectLateStage: productionLateStage, liveWick: true, getBtcMinuteRange, allowOrder: trialAllowsOrder,
+});
+export function restoreScalpExecution() {
+  scalpExecutor.restore(loadJournal());
+  console.log('[SCALP] ' + JSON.stringify({event: 'LIVE_LINEUP_TRIAL_STARTED',
+    wickMarkets: trialWickMarkets, ladderMarkets: trialLadderMarkets}));
+}
 

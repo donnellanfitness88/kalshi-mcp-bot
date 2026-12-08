@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createScalpExecutor,lateFee,lateStage} from '../../src/engine/scalpExecution.js';
+import {createScalpExecutor,lateFee,lateStage,trialAllowsOrder} from '../../src/engine/scalpExecution.js';
 import {LIVE_LATE_MARKETS,MANAGED_ASSETS} from '../../src/engine/lateMarkets.js';
 import {CRYPTO_WICK_ASSETS} from '../../src/engine/cryptoWickTiers.js';
 import {LateMarketRunner} from '../../src/engine/lateMarketRunner.js';
@@ -1204,4 +1204,68 @@ test('EUR/USD ladder requires a flat or widening 15-second cushion for under_45'
       assert.ok(f.logs.some(event => event.reason === 'EURUSD_LADDER_CUSHION_NARROWING'));
     }
   }
+});
+
+test('live lineup trial allows only the five selected market and strategy combinations', () => {
+  const base = {kind: 'entry', mode: 'LATE_SETTLEMENT', sim: false};
+  for (const asset of MANAGED_ASSETS) {
+    assert.equal(trialAllowsOrder({...base, asset, stageId: 'wick_5s'}), ['BTC', 'GOLD'].includes(asset));
+    for (const stageId of ['under_60', 'under_45', 'under_45_extra']) {
+      assert.equal(trialAllowsOrder({...base, asset, stageId}), ['BTC', 'GOLD', 'SILVER'].includes(asset));
+    }
+    for (const stageId of [undefined, 'falling_90_cushion_trend', 'unknown']) {
+      assert.equal(trialAllowsOrder({...base, asset, stageId}), false);
+    }
+  }
+  assert.equal(trialAllowsOrder({...base, asset: 'BTC', stageId: 'under_45', retestSignal: {}}), false);
+  assert.equal(trialAllowsOrder({...base, asset: 'BTC', mode: 'SCALP', chartSignal: {}}), false);
+  assert.equal(trialAllowsOrder({...base, kind: 'exit', asset: 'EURUSD'}), true);
+  assert.equal(trialAllowsOrder({...base, asset: 'EURUSD', sim: true, stageId: 'wick_5s'}), true);
+});
+
+test('live lineup trial blocks excluded requests before journaling and permits Silver ladder', async () => {
+  const f = fixture({allowOrder: trialAllowsOrder});
+  const eur = f.ctx('EURUSD');
+  eur.s.marketCloseTs = Date.now() + 50_000;
+  eur.s.yesAsk = .97;
+  eur.s.yesBid = .96;
+  await f.executor.tick(eur);
+  await f.executor.tick(eur);
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.executor.snapshot().pending, null);
+  assert.equal(f.executor.snapshot().lateStages[eur.s.ticker], undefined);
+  const skips = f.logs.filter(event => event.event === 'TRIAL_ENTRY_SKIPPED');
+  assert.equal(skips.length, 1, JSON.stringify(f.logs));
+  assert.equal(skips[0].strategy, 'under_60');
+
+  const silver = f.ctx('SILVER');
+  silver.s.marketCloseTs = Date.now() + 50_000;
+  silver.s.yesAsk = .97;
+  silver.s.yesBid = .96;
+  await f.executor.tick(silver);
+  assert.equal(f.requests.length, 1, JSON.stringify(f.logs));
+  assert.equal(f.requests[0].ticker, silver.s.ticker);
+});
+
+test('live lineup trial settles an existing position in an excluded market', async () => {
+  const previous = fixture();
+  const ctx = previous.ctx('EURUSD');
+  ctx.s.marketCloseTs = Date.now() + 50_000;
+  ctx.s.yesAsk = .97;
+  ctx.s.yesBid = .96;
+  await previous.executor.tick(ctx);
+  const trade = ctx.s.activeTrade;
+  assert.ok(trade, JSON.stringify(previous.logs));
+
+  const f = fixture({allowOrder: trialAllowsOrder});
+  f.executor.restore(previous.saved());
+  f.api.getMarket = async ticker => ({ticker, status: 'finalized', result: trade.side});
+  f.api.getPositions = async () => [];
+  f.api.getAllSettlements = async () => [{ticker: trade.ticker,
+    settled_time: new Date(trade.startedAt + 1000).toISOString(), market_result: trade.side}];
+  f.api.getAllFills = async () => [];
+  await f.executor.tick(f.ctx('EURUSD'));
+  assert.equal(f.shared.EURUSD.activeTrade, null, JSON.stringify(f.logs));
+  assert.equal(f.requests.length, 0);
+  assert.ok(f.logs.some(event => event.event === 'SETTLED' && event.ticker === trade.ticker));
 });
