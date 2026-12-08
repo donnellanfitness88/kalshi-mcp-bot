@@ -286,7 +286,8 @@ export function createScalpExecutor(deps = {}) {
   const getReferenceHistory = deps.getReferenceHistory ?? (asset => benchmarkFeed.getHistory(asset));
   const getBtcReferenceDiagnostics = deps.getBtcReferenceDiagnostics ?? (() => benchmarkFeed.getBtcDiagnostics?.() ?? null);
   let shrinkingGuards = {};
-  function shrinkingCheck(ctx, distance, stageBudget, wick = false) {
+  function shrinkingCheck(ctx, distance, stage, wick = false) {
+    const stageBudget = stage.budget;
     const key = wick ? 'wick:'+ctx.asset+':'+distance.side : ctx.asset;
     const requireLongRecovery=wick || stageBudget>=25;
     const extraOptions=wick ? {stabilizationSeconds:5,requireLongAlways:isPythLateMarket(ctx.asset),requireStableAlways:ctx.asset==='COPPER'} : stageBudget===900?{stabilizationSeconds:5,requireLongAlways:true}:{};
@@ -339,9 +340,12 @@ export function createScalpExecutor(deps = {}) {
         return {...checked, allowed: false, reason: 'EURUSD_LADDER_CUSHION_TOO_SMALL',
           minimumCushion};
       }
+      if (stage.id === 'under_45' && (!Number.isFinite(checked.dropUsd) || checked.dropUsd > 1e-9)) {
+        return {...checked, allowed: false, reason: 'EURUSD_LADDER_CUSHION_NARROWING'};
+      }
     }
     if (!wick && checked?.allowed && ctx.asset === 'USDJPY') {
-      const usdJpyLadderMinimum = 0.014; // 1.4 pips.
+      const usdJpyLadderMinimum = stage.id === 'under_60' ? 0.024 : 0.014; // 2.4 or 1.4 pips.
       if (!Number.isFinite(checked.currentCushion) ||
           checked.currentCushion + 1e-9 < usdJpyLadderMinimum) {
         return {...checked, allowed: false, reason: 'USDJPY_LADDER_CUSHION_TOO_SMALL',
@@ -942,7 +946,8 @@ export function createScalpExecutor(deps = {}) {
       if (asset !== 'COPPER' && asset !== 'BRENT' && asset !== 'USDCAD' && asset !== 'EURUSD' && asset !== 'USDJPY' && !cryptoWick && !(wick && asset === 'GOLD')) return true;
       const seconds = remainingSeconds(s);
       const maximumSeconds = asset === 'COPPER' ? copperEntryWindowSeconds :
-        asset === 'USDCAD' ? usdCadEntryWindowSeconds : 120;
+        asset === 'USDCAD' ? usdCadEntryWindowSeconds :
+        asset === 'EURUSD' && wick ? 105 : 120;
       return seconds > 0 && seconds <= maximumSeconds;
     };
     if (!entryWindowOpen()) return;
@@ -1031,7 +1036,7 @@ export function createScalpExecutor(deps = {}) {
           initialTier ? { shrinkingGuard: initialTier } : undefined);
         return;
       }
-      const shrink = cryptoWick ? initialTier : shrinkingCheck(ctx,check,signal.stage.budget,wick);
+      const shrink = cryptoWick ? initialTier : shrinkingCheck(ctx,check,signal.stage,wick);
       if (shrink && !shrink.allowed) { entryBlocked(asset,shrink.reason,{shrinkingGuard:shrink}); return; }
     }
     lastAttempt = Date.now();
@@ -1097,7 +1102,7 @@ export function createScalpExecutor(deps = {}) {
       entryBlocked(asset, distanceCheck.reason, { proximity: distanceCheck }); return;
     }
     const shrinkCheck = cryptoWick ? checkCryptoTier(distanceCheck) :
-      distanceCheck ? shrinkingCheck(ctx,distanceCheck,fresh.stage.budget,wick) : null;
+      distanceCheck ? shrinkingCheck(ctx,distanceCheck,fresh.stage,wick) : null;
     if (cryptoWick && !shrinkCheck?.allowed) {
       entryBlocked(asset, shrinkCheck?.reason ?? 'CRYPTO_WICK_TIER_UNCONFIRMED',
         shrinkCheck ? { shrinkingGuard: shrinkCheck } : undefined);

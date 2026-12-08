@@ -300,7 +300,7 @@ test('EUR/USD requires more than 15 seconds while silver still requires more tha
   const blocked={...base,allowed:false,reason:'SHRINK_PROJECTED_CROSSING'};
   assert.equal(silverEntryBuffer(blocked,'EURUSD',10,now),blocked);
 });
-test('EUR/USD delays YES and NO final-stage entries until projection moves beyond 15 seconds',async()=>{
+test('EUR/USD final-stage entries require a safe projection and a flat or widening cushion',async()=>{
   for(const side of ['yes','no']) {
     const f=fixture(),s=f.shared.EURUSD;s.marketCloseTs=Date.now()+37000;
     s.yesAsk=side==='yes'?.98:.03;s.yesBid=side==='yes'?.97:.02;
@@ -312,10 +312,14 @@ test('EUR/USD delays YES and NO final-stage entries until projection moves beyon
     await f.executor.tick(f.ctx('EURUSD'));assert.equal(f.requests.length,0,JSON.stringify(f.logs));
     assert.ok(f.logs.some(e=>e.reason==='EURUSD_CROSSING_TIME_BUFFER'));
     projection=65;f.advance();await f.executor.tick(f.ctx('EURUSD'));
+    assert.equal(f.requests.length,0,JSON.stringify(f.logs));
+    assert.ok(f.logs.some(e=>e.reason==='EURUSD_LADDER_CUSHION_NARROWING'));
+
+    projection=Infinity;f.advance();await f.executor.tick(f.ctx('EURUSD'));
     assert.equal(f.requests.length,1,JSON.stringify(f.logs));
     assert.equal(s.activeTrade.side,side);
     const check=f.logs.find(e=>e.event==='ENTRY_CONFIRMED').shrinkingGuard;
-    assert.equal(check.entryTimeBufferSeconds,15);assert.ok(check.projectedMarginSeconds>15);
+    assert.equal(check.entryTimeBufferSeconds,15);assert.equal(check.projectedCrossingSecondsFromNow,null);
   }
 });
 
@@ -1092,7 +1096,7 @@ test('Brent live wick requires the two-minute window and a five-second five-cent
   }
 });
 
-test('EUR/USD and USD/JPY wick and ladder entries open at two minutes',async testContext=>{
+test('EUR/USD and USD/JPY enforce wick and ladder entry cutoffs',async testContext=>{
   const now=Date.now();
   testContext.mock.method(Date,'now',()=>now);
   for(const pair of ['EURUSD','USDJPY']){
@@ -1107,11 +1111,12 @@ test('EUR/USD and USD/JPY wick and ladder entries open at two minutes',async tes
         }));
         return {status:'FRESH_PROXY',sourceAt:now,price:2010};
       };
-      ctx.s.marketCloseTs=now+120001;
+      const cutoffMs = pair === 'EURUSD' && wick ? 105_000 : 120_000;
+      ctx.s.marketCloseTs = now + cutoffMs + 1;
       await f.executor.tick(ctx);
       assert.equal(f.requests.length,0);
 
-      ctx.s.marketCloseTs=now+120000;
+      ctx.s.marketCloseTs = now + cutoffMs;
       await f.executor.tick(ctx);
       assert.equal(f.requests.length,1,JSON.stringify(f.logs));
     }
@@ -1142,6 +1147,61 @@ test('EUR/USD ladder enforces the 0.4-pip floor in the final minute', async t =>
     assert.equal(f.requests.length, Number(shouldEnter), JSON.stringify(f.logs));
     if (!shouldEnter) {
       assert.ok(f.logs.some(event => event.reason === 'EURUSD_LADDER_CUSHION_TOO_SMALL'));
+    }
+  }
+});
+
+test('USD/JPY ladder applies the 2.4-pip floor only to under_60', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [remainingMs, cushion, ask, shouldEnter] of [
+    [55_000, .023, .97, false],
+    [55_000, .024, .97, true],
+    [40_000, .023, .98, true],
+  ]) {
+    const f = fixture();
+    const ctx = f.ctx('USDJPY');
+    ctx.s.marketCloseTs = now + remainingMs;
+    ctx.s.yesAsk = ask;
+    ctx.s.yesBid = ask - .01;
+    const price = 2000 + cushion;
+    f.proxy.history.USDJPY = Array.from({ length: 1001 }, (_, i) => ({
+      sourceAt: now - (1000 - i) * 200,
+      price,
+    }));
+    f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price });
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, Number(shouldEnter), JSON.stringify(f.logs));
+    if (!shouldEnter) {
+      assert.ok(f.logs.some(event => event.reason === 'USDJPY_LADDER_CUSHION_TOO_SMALL'));
+    }
+  }
+});
+
+test('EUR/USD ladder requires a flat or widening 15-second cushion for under_45', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [remainingMs, ask, change, shouldEnter] of [
+    [40_000, .98, -.00002, false],
+    [40_000, .98, 0, true],
+    [40_000, .98, .00002, true],
+    [55_000, .97, -.00002, true],
+  ]) {
+    const f = fixture();
+    const ctx = f.ctx('EURUSD');
+    ctx.s.marketCloseTs = now + remainingMs;
+    ctx.s.yesAsk = ask;
+    ctx.s.yesBid = ask - .01;
+    const price = 2000.00020;
+    f.proxy.history.EURUSD = Array.from({ length: 1001 }, (_, i) => {
+      const ageMs = (1000 - i) * 200;
+      return { sourceAt: now - ageMs, price: price - change * Math.min(ageMs, 15_000) / 15_000 };
+    });
+    f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price });
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, Number(shouldEnter), JSON.stringify(f.logs));
+    if (!shouldEnter) {
+      assert.ok(f.logs.some(event => event.reason === 'EURUSD_LADDER_CUSHION_NARROWING'));
     }
   }
 });
