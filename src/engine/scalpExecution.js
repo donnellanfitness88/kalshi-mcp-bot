@@ -61,6 +61,7 @@ const trialWickRules = Object.freeze({
   COPPER: {maxSeconds: copperEntryWindowSeconds},
   EURUSD: {maxSeconds: eurUsdWickEntryWindowSeconds},
   WTI: {maxSeconds: wtiWickEntryWindowSeconds},
+  USDCAD: {maxSeconds: usdCadEntryWindowSeconds, minimumCushion: 0.00020}, // 2.0 pips.
 });
 const trialLadderMarkets = Object.freeze(['BTC', 'GOLD', 'SILVER']);
 const trialFxLadderStages = Object.freeze({EURUSD: ['under_45'], USDJPY: ['under_60', 'under_45']});
@@ -81,6 +82,8 @@ export function trialAllowsOrder(order) {
       const price = order.side === 'yes' ? yesPrice : order.side === 'no' ? 1 - yesPrice : NaN;
       if (!(price > 0 && price < rule.maxPriceExclusive - 1e-9)) return false;
     }
+    if (rule.minimumCushion !== undefined &&
+        !(order.shrinkingGuard?.currentCushion + 1e-9 >= rule.minimumCushion)) return false;
     return rule.maxSeconds === undefined ||
       (order.entrySecondsRemaining > 0 && order.entrySecondsRemaining <= rule.maxSeconds);
   }
@@ -410,9 +413,10 @@ export function createScalpExecutor(deps = {}) {
     if (pilot && !checked.crossingHistoryComplete) {
       return {...checked, allowed: false, reason: 'PILOT_WICK_CROSSING_HISTORY_INCOMPLETE'};
     }
-    if (pilot && !(checked.currentCushion + 1e-9 >= pilot.minimumCushion)) {
+    const pilotWickMinimum = trialWickRules[ctx.asset]?.minimumCushion ?? pilot?.minimumCushion;
+    if (pilot && !(checked.currentCushion + 1e-9 >= pilotWickMinimum)) {
       return {...checked, allowed: false, reason: 'PILOT_WICK_CUSHION_TOO_SMALL',
-        minimumCushion: pilot.minimumCushion};
+        minimumCushion: pilotWickMinimum};
     }
     if (ctx.asset === 'EURUSD') {
       const eurUsdWickMinimum = 0.00014; // 1.4 pips.

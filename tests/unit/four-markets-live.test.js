@@ -1208,9 +1208,9 @@ test('EUR/USD ladder requires a flat or widening 15-second cushion for under_45'
 
 test('live lineup expansion permits only the approved stages and wick rules', () => {
   const base = {kind: 'entry', mode: 'LATE_SETTLEMENT', sim: false};
-  const wick = {...base, stageId: 'wick_5s', side: 'yes', body: {price: .96}, entrySecondsRemaining: 100};
+  const wick = {...base, stageId: 'wick_5s', side: 'yes', body: {price: .96}, entrySecondsRemaining: 100, shrinkingGuard: {currentCushion: .00020}};
   for (const asset of MANAGED_ASSETS) {
-    assert.equal(trialAllowsOrder({...wick, asset}), ['BTC', 'GOLD', 'COPPER', 'EURUSD', 'WTI'].includes(asset));
+    assert.equal(trialAllowsOrder({...wick, asset}), ['BTC', 'GOLD', 'COPPER', 'EURUSD', 'WTI', 'USDCAD'].includes(asset));
     for (const stageId of ['under_60', 'under_45', 'under_45_extra']) {
       const allowed = ['BTC', 'GOLD', 'SILVER'].includes(asset) ||
         (asset === 'EURUSD' && stageId === 'under_45') ||
@@ -1226,7 +1226,7 @@ test('live lineup expansion permits only the approved stages and wick rules', ()
     assert.equal(trialAllowsOrder({...wick, asset, side: 'no', body: {price: .03}}), false);
     assert.equal(trialAllowsOrder({...wick, asset, side: 'no', body: {price: .0301}}), true);
   }
-  for (const [asset, seconds] of [['COPPER', 135], ['EURUSD', 105], ['WTI', 120]]) {
+  for (const [asset, seconds] of [['COPPER', 135], ['EURUSD', 105], ['WTI', 120], ['USDCAD', 120]]) {
     assert.equal(trialAllowsOrder({...wick, asset, entrySecondsRemaining: seconds}), true);
     for (const value of [0, seconds + .001, undefined]) {
       assert.equal(trialAllowsOrder({...wick, asset, entrySecondsRemaining: value}), false);
@@ -1344,6 +1344,9 @@ test('live entry scan uses the approved pre-book timing and stages', () => {
   assert.equal(trialEntryScan('WTI', 30).wick, false);
   assert.equal(trialEntryScan('COPPER', 135).wick, true);
   assert.equal(trialEntryScan('SOL', 80).wick, false);
+  assert.deepEqual(trialEntryScan('USDCAD', 120), {wick:true,ladder:false,falling:false});
+  assert.equal(trialEntryScan('USDCAD', 121).wick, false);
+  assert.equal(trialEntryScan('USDCAD', 30).wick, false);
 });
 
 test('live entry scan drops blocked tickers from books and retains held and pending work', async () => {
@@ -1391,4 +1394,39 @@ test('live entry scan skips pre-quote executor reads and preserves simulation', 
   f.shared.simMode = true;
   await f.executor.tick(ctx);
   assert.ok(reads > 0);
+});
+
+
+test('live USD/CAD wick requires 2.0 pips on either side and rechecks before submission', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [side, initial, final, allowed] of [
+    ['yes', .00019, .00019, false],
+    ['yes', .00020, .00020, true],
+    ['no', .00020, .00020, true],
+    ['no', .00020, .00019, false],
+  ]) {
+    const f = fixture({liveWick:true, entryScan:trialEntryScan, allowOrder:trialAllowsOrder,
+      selectLateStage:()=>null});
+    const ctx = f.ctx('USDCAD');
+    ctx.s.marketCloseTs = now + 90_000;
+    ctx.s.yesAsk = side === 'yes' ? .94 : .07;
+    ctx.s.yesBid = side === 'yes' ? .93 : .06;
+    const setCushion = cushion => {
+      const price = 2000 + (side === 'yes' ? cushion : -cushion);
+      f.proxy.history.USDCAD = Array.from({length:1001}, (_, i) => ({
+        sourceAt:now - (1000 - i) * 200, price,
+      }));
+      f.proxy.snapshot = () => ({status:'FRESH_PROXY', sourceAt:now, price});
+    };
+    setCushion(initial);
+    const refresh = ctx.refreshQuote;
+    ctx.refreshQuote = phase => {
+      if (phase === 'FINAL') setCushion(final);
+      return refresh();
+    };
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, Number(allowed), JSON.stringify(f.logs));
+    if (!allowed) assert.ok(f.logs.some(event => event.reason === 'PILOT_WICK_CUSHION_TOO_SMALL'));
+  }
 });
