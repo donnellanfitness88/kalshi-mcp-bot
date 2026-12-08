@@ -32,17 +32,26 @@ export class LateMarketRunner {
       this.log({event:'PAPER_EXIT_OBSERVATION_ERROR',asset,ticker:market.ticker,message:error.message});
     }
   }
+  entryScan(asset, market, at) {
+    const remaining = Date.parse(market?.close_time) - at;
+    if (process.env.SCALP_ENABLED !== 'true' || !fourMarketsEnabled() || !this.shared[asset]?.farmArmed ||
+        this.shared.disabledAssets?.includes(asset) || !['open', 'active'].includes(market?.status) ||
+        !(remaining > 0)) return { entry: false, falling: false };
+    const eligible = this.executor.entryScanFor?.(asset, market.ticker, remaining / 1000);
+    const falling = eligible?.falling !== false && Boolean(this.marketData.canSampleFalling?.(asset));
+    const wickOrLadder = eligible ? eligible.wick || eligible.ladder :
+      remaining < 180000 && (!isPilotWick(asset) || pilotWickEnabled());
+    return { entry: wickOrLadder || falling, falling };
+  }
   async prefetchBooks(scanAt) {
     if(!batchBooksEnabled() || !fourMarketsEnabled() || process.env.SCALP_ENABLED!=='true' ||
         scanAt<this.nextBatchAttemptAt) return null;
     const tickers=Object.keys(LIVE_LATE_MARKETS).flatMap(asset=>{
-      const s=this.shared[asset], market=this.marketData.current[asset];
-      const remaining=Date.parse(market?.close_time)-scanAt;
-      if(!s?.farmArmed || this.shared.disabledAssets?.includes(asset) || !['open','active'].includes(market?.status) ||
-          !(remaining>0)) return [];
-      const wickScan=remaining<180000 && (!isPilotWick(asset) || pilotWickEnabled());
-      if(!wickScan && !this.marketData.canSampleFalling?.(asset)) return [];
-      return [market.ticker];
+      const market = this.marketData.current[asset];
+      const holding = this.shared[asset]?.activeTrade;
+      const watchExit = holding && market?.ticker === holding.ticker &&
+        ['open', 'active'].includes(market.status) && Date.parse(market.close_time) > scanAt;
+      return watchExit || this.entryScan(asset, market, scanAt).entry ? [market.ticker] : [];
     });
     if(tickers.length<2) return null;
     const path='/markets/orderbooks?'+new URLSearchParams(tickers.map(ticker=>['tickers',ticker]));
@@ -128,7 +137,8 @@ export class LateMarketRunner {
       const batch=await this.prefetchBooks(scanAt);
       for(const asset of Object.keys(LIVE_LATE_MARKETS)) {
         const market=this.marketData.current[asset], book=batch?.books.get(market?.ticker);
-        if(book) this.marketData.sampleFallingBook?.(asset,market,book,batch.started);
+        if(book && this.entryScan(asset,market,batch.started).falling)
+          this.marketData.sampleFallingBook?.(asset,market,book,batch.started);
       }
       for(const asset of Object.keys(LIVE_LATE_MARKETS)) {
         const s=this.shared[asset];if(!s)continue;
@@ -140,16 +150,14 @@ export class LateMarketRunner {
           s.lateFeeMultiplier=series?.fee_multiplier==null?NaN:Number(series.fee_multiplier);
         } else s.lastQuoteMessageTs=0;
         try {
-          // Also service restored holdings when closed, disabled, or no feed exists.
-          if(!s.activeTrade && (!fourMarketsEnabled() || !market || (isPilotWick(asset) && !pilotWickEnabled() && !fallingNinetyEnabled())))continue;
+          const scan = this.entryScan(asset, market, this.now());
+          // A restored position or unresolved order still needs the executor after entry closes.
+          if (!s.activeTrade && !this.executor.hasPendingOrder?.(asset) && !scan.entry) continue;
           if(market && s.marketCloseTs>this.now() && s.marketCloseTs-this.now()<180000)
             this.log({event:'MARKET_SCAN_TIMING',asset,ticker:s.ticker,queueWaitMs:this.now()-scanAt});
           let initial=batch;
           if (market && batch) this.observeExitQuote(asset,market,batch.books.get(market.ticker),batch.started);
-          if(market && !batch?.books.has(market.ticker) && s.farmArmed &&
-              !this.shared.disabledAssets?.includes(asset) && fourMarketsEnabled() &&
-              process.env.SCALP_ENABLED==='true' && s.marketCloseTs>this.now() &&
-              this.marketData.canSampleFalling?.(asset)) {
+          if (scan.falling && !batch?.books.has(market.ticker)) {
             try {
               const {started,book}=await this.refreshQuote(asset,'SCAN');
               this.marketData.sampleFallingBook(asset,market,book,started);

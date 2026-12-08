@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createScalpExecutor,lateFee,lateStage,trialAllowsOrder} from '../../src/engine/scalpExecution.js';
+import {createScalpExecutor,lateFee,lateStage,trialAllowsOrder,trialEntryScan} from '../../src/engine/scalpExecution.js';
 import {LIVE_LATE_MARKETS,MANAGED_ASSETS} from '../../src/engine/lateMarkets.js';
 import {CRYPTO_WICK_ASSETS} from '../../src/engine/cryptoWickTiers.js';
 import {LateMarketRunner} from '../../src/engine/lateMarketRunner.js';
@@ -1329,4 +1329,66 @@ test('live lineup expansion enforces the FX ladder stage and cushion together', 
     await f.executor.tick(ctx);
     assert.equal(f.requests.length, Number(allowed), JSON.stringify(f.logs));
   }
+});
+
+
+test('live entry scan uses the approved pre-book timing and stages', () => {
+  assert.deepEqual(trialEntryScan('GOLD', 121), {wick:false,ladder:false,falling:false});
+  assert.deepEqual(trialEntryScan('GOLD', 120), {wick:true,ladder:false,falling:false});
+  assert.deepEqual(trialEntryScan('GOLD', 59), {wick:true,ladder:true,falling:false});
+  assert.equal(trialEntryScan('EURUSD', 50).ladder, false);
+  assert.equal(trialEntryScan('EURUSD', 44).ladder, true);
+  assert.equal(trialEntryScan('USDJPY', 59).ladder, true);
+  assert.equal(trialEntryScan('WTI', 121).wick, false);
+  assert.equal(trialEntryScan('WTI', 120).wick, true);
+  assert.equal(trialEntryScan('WTI', 30).wick, false);
+  assert.equal(trialEntryScan('COPPER', 135).wick, true);
+  assert.equal(trialEntryScan('SOL', 80).wick, false);
+});
+
+test('live entry scan drops blocked tickers from books and retains held and pending work', async () => {
+  const f = fixture(), now = Date.now(), requests = [], seen = [], watched = [];
+  const current = Object.fromEntries(['GOLD','EURUSD','BRENT','GBPUSD'].map(asset => [asset,{
+    ticker:f.shared[asset].ticker, status:'open', close_time:new Date(now+110000).toISOString(),
+  }]));
+  f.shared.BRENT.activeTrade = {ticker:current.BRENT.ticker};
+  const observer = {current, series:{}, canSampleFalling:()=>true,
+    sampleFallingBook:()=>assert.fail('Live lineup excludes falling-90 entry'),
+    read:async path=>{
+      requests.push(path);
+      const tickers = new URL(path,'https://example.invalid').searchParams.getAll('tickers');
+      return {orderbooks:tickers.map(ticker=>({ticker,orderbook_fp:{
+        yes_dollars:[['.89','5']],no_dollars:[['.10','9']],
+      }}))};
+    }};
+  const runner = new LateMarketRunner(observer,{shared:f.shared,now:()=>now,log:()=>{},
+    executor:{
+      entryScanFor:(asset,ticker,seconds)=>trialEntryScan(asset,seconds),
+      hasPendingOrder:asset=>asset==='USDCAD',
+      observeExitQuote:({asset})=>watched.push(asset),
+      tick:async ({asset,refreshInitialQuote})=>{
+        seen.push(asset);
+        if(asset==='GOLD') await refreshInitialQuote();
+      },
+    }});
+  await runner.tick();
+  assert.equal(requests.length,1);
+  assert.deepEqual(new URL(requests[0],'https://example.invalid').searchParams.getAll('tickers'),
+    [current.GOLD.ticker,current.BRENT.ticker]);
+  assert.deepEqual(seen,['GOLD','BRENT','USDCAD']);
+  assert.deepEqual(watched,['BRENT']);
+});
+
+test('live entry scan skips pre-quote executor reads and preserves simulation', async () => {
+  const f = fixture({liveWick:true,entryScan:trialEntryScan,allowOrder:trialAllowsOrder});
+  let reads = 0;
+  const ctx = f.ctx('GOLD');
+  const refresh = ctx.refreshQuote;
+  ctx.refreshQuote = async () => { reads++; await refresh(); };
+  await f.executor.tick(ctx);
+  assert.equal(reads,0);
+  assert.equal(f.requests.length,0);
+  f.shared.simMode = true;
+  await f.executor.tick(ctx);
+  assert.ok(reads > 0);
 });

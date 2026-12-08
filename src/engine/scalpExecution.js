@@ -65,6 +65,11 @@ const trialWickRules = Object.freeze({
 const trialLadderMarkets = Object.freeze(['BTC', 'GOLD', 'SILVER']);
 const trialFxLadderStages = Object.freeze({EURUSD: ['under_45'], USDJPY: ['under_60', 'under_45']});
 
+function trialAllowsLadderStage(asset, stageId) {
+  return (trialFxLadderStages[asset]?.includes(stageId) ?? false) ||
+    (trialLadderMarkets.includes(asset) && lateStagesFor(asset).some(stage => stage.id === stageId));
+}
+
 export function trialAllowsOrder(order) {
   if (order.kind !== 'entry' || order.sim) return true;
   if (order.mode !== 'LATE_SETTLEMENT' || order.chartSignal || order.retestSignal) return false;
@@ -79,11 +84,20 @@ export function trialAllowsOrder(order) {
     return rule.maxSeconds === undefined ||
       (order.entrySecondsRemaining > 0 && order.entrySecondsRemaining <= rule.maxSeconds);
   }
-  if (trialFxLadderStages[order.asset]?.includes(order.stageId)) return true;
-  return trialLadderMarkets.includes(order.asset) &&
-    lateStagesFor(order.asset).some(stage => stage.id === order.stageId);
+  return trialAllowsLadderStage(order.asset, order.stageId);
 }
 const wickAsset = asset => asset==='BTC' || isPythLateMarket(asset) || isCryptoWick(asset);
+// Use only facts known before a book request. Price and risk checks still run
+// in the executor against the fresh book before submitting any order.
+export function trialEntryScan(asset, seconds, ledger) {
+  const rule = trialWickRules[asset];
+  const wickMaxSeconds = rule?.maxSeconds ?? (asset === 'GOLD' ? 120 : 180);
+  const wick = Boolean(rule) && (isPilotWick(asset)
+    ? pilotWickEnabled() && seconds > PILOT_WICK_CUTOFF_SECONDS
+    : seconds > 0) && (wickMaxSeconds === 180 ? seconds < 180 : seconds <= wickMaxSeconds);
+  const ladder = trialAllowsLadderStage(asset, productionLateStage(seconds, asset, ledger)?.id);
+  return { wick, ladder, falling: trialAllowsLadderStage(asset, fallingNinetyStage.id) };
+}
 const wickBudgetFor = asset => {
   if (isPilotWick(asset)) return PILOT_WICK_BUDGET;
   if (isPythLateMarket(asset)) return 300;
@@ -608,6 +622,10 @@ export function createScalpExecutor(deps = {}) {
     [asset, isManagedTrade(shared[asset].activeTrade) ? shared[asset].activeTrade : null])) });
   const persist = () => save(snapshot());
   const simulated = () => shared.simMode || process.env.DRY_RUN === 'true';
+  function entryScanFor(asset, ticker, seconds) {
+    if (simulated()) return undefined;
+    return deps.entryScan?.(asset, seconds, lateStages[ticker]);
+  }
   function restore(saved) {
     if (!saved) return;
     pending = saved.pending ?? null;
@@ -981,6 +999,8 @@ export function createScalpExecutor(deps = {}) {
     if (asset === 'BRENT' && process.env.BRENT_WICK_LIVE_ENABLED === 'false') return;
     if (isWickOnly(asset)) return; // Later-added markets remain available for observation and settlement.
     if (process.env.SCALP_ENABLED !== 'true' || !s.farmArmed || shared.disabledAssets.includes(asset)) return;
+    const scan = entryScanFor(asset, s.ticker, remainingSeconds(s));
+    if (scan && !(wick ? scan.wick : scan.ladder)) return;
     const pythLate = isPythLateMarket(asset);
     const pilot = isPilotWick(asset);
     if (pilot && (!wick || !pilotWickEnabled() || s.activeTrade?.strategy===fallingNinetyStage.id)) return;
@@ -1212,6 +1232,7 @@ export function createScalpExecutor(deps = {}) {
   }
   async function enterFallingNinety(ctx) {
     const {asset,s}=ctx;
+    if (entryScanFor(asset, s.ticker, remainingSeconds(s))?.falling === false) return;
     if (asset === 'BRENT' || !isPilotWick(asset) || !fourMarketsEnabled() || !fallingNinetyEnabled() ||
         process.env.SCALP_ENABLED!=='true' || !s.farmArmed || simulated() ||
         shared.disabledAssets.includes(asset) || !ctx.refreshQuote) return;
@@ -1651,6 +1672,10 @@ export function createScalpExecutor(deps = {}) {
         responseRemainingCount: pending.response?.remaining_count } : {}) }); }
   }
   function tick(ctx) {
+    if (isCryptoWick(ctx.asset) && !pending && !ctx.s.activeTrade &&
+        entryScanFor(ctx.asset, ctx.s.ticker, remainingSeconds(ctx.s))?.wick === false) {
+      return Promise.resolve();
+    }
     // The clock and both market runners await each tick. Serialize their work
     // so an in-flight account check cannot silently discard another market.
     const queuedAt = Date.now();
@@ -1658,10 +1683,11 @@ export function createScalpExecutor(deps = {}) {
     tickQueue = run.catch(() => {});
     return run;
   }
-  return { tick, restore, snapshot, observeExitQuote, queueBtcWickSignal, queueBtcBearishRetest, queueBtcBullishPullback };
+  return { tick, restore, snapshot, observeExitQuote, queueBtcWickSignal, queueBtcBearishRetest, queueBtcBullishPullback,
+    entryScanFor, hasPendingOrder: asset => pending?.asset === asset };
 }
 export const scalpExecutor = createScalpExecutor({
-  selectLateStage: productionLateStage, liveWick: true, getBtcMinuteRange, allowOrder: trialAllowsOrder,
+  selectLateStage: productionLateStage, liveWick: true, getBtcMinuteRange, allowOrder: trialAllowsOrder, entryScan: trialEntryScan,
 });
 export function restoreScalpExecution() {
   scalpExecutor.restore(loadJournal());
