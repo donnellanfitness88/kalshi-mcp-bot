@@ -49,6 +49,7 @@ const btcChartSetupWindowMs = 90000;
 const btcChartMaxReferenceGapMs = 1500;
 const btcChartMinEntryPrice = 0.05;
 const copperEntryWindowSeconds = 135;
+const wtiFallingNinetyEntryWindowSeconds = 180;
 const usdCadEntryWindowSeconds = 120;
 const wickStage = Object.freeze({id:'wick_5s',minPrice:0.90});
 const fallingNinetyStage = Object.freeze({id:'falling_90_cushion_trend',budget:FALLING_NINETY_BUDGET});
@@ -1173,7 +1174,8 @@ export function createScalpExecutor(deps = {}) {
       const now=Date.now(), age=now-signal.at, ledger=lateStages[ticker];
       const seconds = remainingSeconds(s, now);
       const maximumSeconds = asset === 'COPPER' ? copperEntryWindowSeconds :
-        asset === 'USDCAD' ? usdCadEntryWindowSeconds : 300;
+        asset === 'USDCAD' ? usdCadEntryWindowSeconds :
+        asset === 'WTI' ? wtiFallingNinetyEntryWindowSeconds : 300;
       if (!(seconds > 0 && seconds <= maximumSeconds)) return false;
       // A fresh executable quote is required below. The observer sample only
       // supplies the recent direction of the ask.

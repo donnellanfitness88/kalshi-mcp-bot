@@ -630,7 +630,7 @@ test('live order book aborts at its freshness deadline and records why',async()=
 test('falling 90-cent live entries use the 300 budget, recheck reference and do not stack',async()=>{
   const setup=(asset='WTI',options={})=>{
     const f=fixture(options),s=f.shared[asset];
-    s.marketCloseTs=Date.now()+240000;
+    s.marketCloseTs=Date.now()+170000;
     let calls=0;
     f.proxy.snapshot=()=>({status:'FRESH_PROXY',estimatedCushion:.06,
       movement:{15:{cushionChange:.01},60:{cushionChange:++calls===2&&options.fallLate?-.001:.001}}});
@@ -742,10 +742,10 @@ test('USD/CAD wick entries open at exactly two minutes', async testContext => {
   assert.equal(f.requests.length, 1, JSON.stringify(f.logs));
 });
 
-test('falling 90-cent entries respect the USD/CAD, Copper and default cutoffs',async testContext=>{
+test('falling 90-cent entries respect the WTI, Copper and USD/CAD cutoffs',async testContext=>{
   const now=Date.now();
   testContext.mock.method(Date,'now',()=>now);
-  for(const [asset, windowMs] of [['WTI', 300_000], ['COPPER', 135_000], ['USDCAD', 120_000]]){
+  for(const [asset, windowMs] of [['WTI', 180_000], ['COPPER', 135_000], ['USDCAD', 120_000]]){
     const f=fixture(),ctx=f.ctx(asset);
     const signal={ticker:ctx.s.ticker,at:now,side:'yes',target:2000,direction:'falling'};
     ctx.getFallingNinetySignal=()=>signal;
