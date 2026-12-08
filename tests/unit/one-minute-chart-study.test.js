@@ -67,14 +67,14 @@ test('chart reader captures immediate and next-quote paper prices and cancels a 
   assert.equal(result.nextQuote.tenDollar.count,3);
 });
 
-test('BTC chart observer records an official paper settlement without running underdog or decision models', async () => {
+test('BTC chart observer records an official paper settlement without running the decision model', async () => {
   const ticker = 'KXBTC15M-TEST';
   const row = {asset:'BTC',ticker,closeTime:new Date(240_000).toISOString(),target:105,
     feeType:'quadratic',feeMultiplier:1};
   let now=180_000;
   const log=[];
   const observer=new MetalsObserver({
-    now:()=>now, chartStudyEnabled:true, log:event=>log.push(event), underdogEnabled:true,
+    now:()=>now, chartStudyEnabled:true, log:event=>log.push(event),
     decisionStudyEnabled:true, store:{load:()=>({version:1,markets:{[ticker]:row},totals:{}}),save:()=>{}},
     read:async route=>route.endsWith('depth=1') ? {orderbook:{yes:[[74,40]],no:[[25,40]]}}
       : {market:{ticker,status:'settled',result:'yes'}},
@@ -83,7 +83,6 @@ test('BTC chart observer records an official paper settlement without running un
   observer.chartCandles.set('BTC',{closed:cluster,lastAt:now,current:{close:106}});
   await observer.observe('BTC');
   assert.equal(observer.state.markets[ticker].chartReading.signal.side,'yes');
-  assert.equal(observer.state.markets[ticker].underdogStudy,undefined);
   assert.equal(observer.state.markets[ticker].decisionStudy,undefined);
   now=241_000;
   await observer.settleOne();

@@ -69,7 +69,7 @@ test('settlement decision passes on stale reference and insufficient conservativ
 
 test('paper observer persists decision training and emits settlement once', async () => {
   let now = at;
-  const row = makeRow();
+  const row = { ...makeRow(), underdogStudy: {firstAt: at, samples: 1, plans: {}} };
   const logs = [];
   const store = {
     load: () => ({version: 1, markets: {[ticker]: row}, totals: {}}),
@@ -77,7 +77,7 @@ test('paper observer persists decision training and emits settlement once', asyn
   };
   const observer = new MetalsObserver({
     now: () => now, store, log: event => logs.push(event), decisionStudyEnabled: true,
-    underdogOnlyAssets: ['GOLD'],
+    decisionChartOnlyAssets: ['GOLD'],
     proxy: { snapshot: () => proxy, history: {GOLD: history} },
     read: async route => route.includes('orderbook')
       ? {orderbook: {yes: [[88, 5]], no: [[10, 500]]}}
@@ -90,5 +90,7 @@ test('paper observer persists decision training and emits settlement once', asyn
   now += 61_000;
   await observer.settleOne();
   assert.equal(logs.filter(x => x.event === 'PAPER_DECISION_SETTLED').length, 1);
+  assert.ok(!logs.some(x => x.event === 'PAPER_UNDERDOG_SETTLED'));
+  assert.deepEqual(observer.state.markets[ticker].underdogStudy, row.underdogStudy);
   assert.deepEqual(observer.state.settlementDecisionTraining[key], {wins: 0, count: 1});
 });
