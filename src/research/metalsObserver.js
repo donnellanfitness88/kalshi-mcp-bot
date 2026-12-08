@@ -17,6 +17,7 @@ const ADDITIONAL_PAPER_MARKETS = {
 };
 const PAPER_MARKETS = {...ADDITIONAL_PAPER_MARKETS, WTI: 'KXWTI15M', COPPER: 'KXCOPPER15M', USDCAD: 'KXUSDCAD15M' };
 const PAPER_WICK_BUDGET = 300;
+const UNDERDOG_BUDGET = 1;
 const OBSERVED_MARKETS = {...METALS,...PAPER_MARKETS};
 const SERIES_PATTERN = Object.values(OBSERVED_MARKETS).join('|');
 const SERIES_ROUTE = new RegExp('^/series/(?:'+SERIES_PATTERN+')$');
@@ -105,6 +106,51 @@ export function estimateMetalEntry({book, stage, side, feeMultiplier}) {
       estimatedFee:fee(count), estimatedCost:count*q.price+fee(count), budget:stage.budget}];
   }).sort((a,b)=>b.price-a.price);
   return choices[0] ?? null;
+}
+
+export function observeUnderdog(row, book, proxy, at) {
+  const secondsRemaining = (Date.parse(row.closeTime) - at) / 1000;
+  if (!book || !(secondsRemaining > 0 && secondsRemaining <= 180)) return;
+  const study = row.underdogStudy ??= { firstAt: at, samples: 0, plans: {}, recentBids: [] };
+  study.samples++;
+  const recent = study.recentBids.filter(sample => at - sample.at <= 15000 && at > sample.at);
+  study.recentBids = [...recent, { at, yes: book.yesBid, no: book.noBid }];
+
+  if (row.feeType !== 'quadratic') return;
+  const favorite = ['yes', 'no'].find(side => book[side]?.price >= .90 && book[side]?.price <= .97);
+  if (!favorite) return;
+  const side = favorite === 'yes' ? 'no' : 'yes';
+  if (!(book[side]?.price >= .03 && book[side]?.price <= .10)) return;
+  const plan = estimateMetalEntry({ book, side, feeMultiplier: row.feeMultiplier,
+    stage: { minPrice: .03, budget: UNDERDOG_BUDGET } });
+  if (!plan) return;
+
+  const reference = proxy?.snapshot(row.asset, row.target, favorite);
+  const cushion = reference?.status === 'FRESH_PROXY' ? reference.estimatedCushion : null;
+  const change15 = reference?.status === 'FRESH_PROXY' ? reference.movement?.[15]?.cushionChange : null;
+  const range60 = reference?.status === 'FRESH_PROXY' ? reference.movement?.[60]?.range : null;
+  const fading = cushion > 0 && Number.isFinite(change15) && change15 < -1e-9;
+  const bid = book[favorite + 'Bid'];
+  const bidWeak = Number.isFinite(bid) &&
+    recent.some(sample => Number.isFinite(sample[favorite]) && sample[favorite] - bid >= .03 - 1e-9);
+
+  const entry = { ...plan, at, secondsRemaining, favorite, favoriteAsk: book[favorite].price,
+    favoriteBid: bid, cushion, change15: change15 ?? null, range60: range60 ?? null };
+  study.plans.baseline ??= entry;
+  if (fading) {
+    study.plans.fadingCushion ??= entry;
+    if (range60 > 0 && cushion <= range60) study.plans.fadingWithinRange ??= entry;
+    if (bidWeak) study.plans.fadingWithBidDrop ??= entry;
+  }
+}
+
+export function underdogSettlement(row) {
+  const study = row.underdogStudy;
+  return { event: 'PAPER_UNDERDOG_SETTLED', asset: row.asset, ticker: row.ticker, result: row.result,
+    firstAt: study.firstAt, samples: study.samples,
+    models: Object.fromEntries(Object.entries(study.plans).map(([name, plan]) => [name, {
+      ...plan, pnl: (plan.side === row.result ? plan.count : 0) - plan.estimatedCost,
+    }])) };
 }
 
 const WTI_RECOVERY_TEST = 'wti_wick_recovery_v1';
@@ -217,8 +263,9 @@ export function fileObserverStore(directory = metalsDirectory()) {
 export class MetalsObserver {
   constructor({read=publicMetalRead, store=fileObserverStore(), now=Date.now, proxy=null,
     paperMarkets={WTI:PAPER_MARKETS.WTI,COPPER:PAPER_MARKETS.COPPER,USDCAD:PAPER_MARKETS.USDCAD},
+    underdogEnabled=false, underdogOnlyAssets=[],
     log=event=>console.log('[METALS_OBSERVER] '+JSON.stringify(event))}={}) {
-    Object.assign(this,{read,store,now,log,proxy,paperMarkets});
+    Object.assign(this,{read,store,now,log,proxy,paperMarkets,underdogEnabled,underdogOnlyAssets});
     this.startedAt=this.now();
     this.state=store.load() ?? {version:1, markets:{}, totals:{}};
     if(this.state.version!==1 || !this.state.markets || !this.state.totals) throw new Error('Invalid metals observer journal');
@@ -260,6 +307,7 @@ export class MetalsObserver {
   getFallingNinetySignal(asset) { return this.fallingNinetySignals.get(asset); }
   async observe(asset) {
     const paperOnly=Object.hasOwn(PAPER_MARKETS,asset);
+    const underdogOnly=this.underdogOnlyAssets.includes(asset);
     const market=this.current[asset];
     if(!market) return;
     const seconds=(Date.parse(market.close_time)-this.now())/1000;
@@ -276,7 +324,7 @@ export class MetalsObserver {
       if(this.paperWaitingForProxy.delete(asset))
         this.emit({event:'PAPER_BOOK_PROXY_READY',asset,ticker:market.ticker});
     }
-    if (Object.hasOwn(ADDITIONAL_PAPER_MARKETS,asset) && seconds>180) return;
+    if ((underdogOnly || Object.hasOwn(ADDITIONAL_PAPER_MARKETS,asset)) && seconds>180) return;
     // Reuse the same public book read for both studies during staged windows.
     // Some newly opened markets publish their strike after initial discovery.
     // Refresh missing targets without discarding prior observations or candidates.
@@ -295,6 +343,13 @@ export class MetalsObserver {
     const at=this.now(), stage=metalsStage((Date.parse(market.close_time)-at)/1000);
     if(at-started>MAX_RESPONSE_AGE_MS || at>=Date.parse(market.close_time)) return;
     const book=metalBook(data), currentRow=this.state.markets[market.ticker];
+    if (underdogOnly) {
+      if (!book) return;
+      const next=structuredClone(this.state);
+      observeUnderdog(next.markets[market.ticker],book,this.proxy,at);
+      this.persist(next);
+      return;
+    }
     const proxyHistory=this.proxy?.history?.[asset]??[];
     const history=proxyHistory.map(p=>({sourceTs:Math.trunc(p.sourceAt),price:p.price}));
     this.wickHistories??={};
@@ -313,8 +368,9 @@ export class MetalsObserver {
         if(!currentRow.study90Falling) fallingPaper=falling;
       } else this.fallingNinetySignals.delete(asset);
     }
-    if(!stage && !observation && !fallingPaper) return;
+    if(!stage && !observation && !fallingPaper && !(this.underdogEnabled && book)) return;
     const next=structuredClone(this.state), row=next.markets[market.ticker];
+    if(this.underdogEnabled) observeUnderdog(row,book,this.proxy,at);
     if(stage && row.feeType==='quadratic') {
       const close=Date.parse(row.closeTime);
       const secondsRemaining=(close-at)/1000;
@@ -340,7 +396,10 @@ export class MetalsObserver {
       if(observation) this.emit({event:paperOnly?'PAPER90_QUOTE':'FOUR90_QUOTE',asset,ticker:row.ticker,...observation});
       if(fallingPaper) this.emit({event:'PAPER90_FALLING_QUOTE',asset,ticker:row.ticker,...fallingPaper});
     }
-    if(!stage) return;
+    if(!stage) {
+      if(this.underdogEnabled && book && !observation && !fallingPaper) this.persist(next);
+      return;
+    }
     const wtiRecoveryEvents=asset==='WTI'
       ?observeWtiRecovery({row,book,proxy:this.proxy,proxyHistory,history,at,started,observerStartedAt:this.startedAt})
       :[];
@@ -420,6 +479,11 @@ export class MetalsObserver {
     if(market?.ticker!==row.ticker || !['settled','finalized'].includes(market.status) || !['yes','no'].includes(market.result)) return;
     const next=structuredClone(this.state), r=next.markets[row.ticker];
     r.result=market.result; r.settledAt=this.now(); r.expirationValue=market.expiration_value;
+    const underdog = r.underdogStudy ? underdogSettlement(r) : null;
+    if (this.underdogOnlyAssets.includes(r.asset)) {
+      this.persistSettlement(next, underdog);
+      return;
+    }
     r.estimatedCost=r.candidates.reduce((n,c)=>n+c.estimatedCost,0);
     r.hypotheticalPayout=r.candidates.reduce((n,c)=>n+(c.side===r.result?c.count:0),0);
     r.hypotheticalNet=r.hypotheticalPayout-r.estimatedCost;
@@ -486,11 +550,10 @@ export class MetalsObserver {
         ...(paperOnly?{budget:PAPER_WICK_BUDGET}:{}),settlementModel:'equal-weight last sample per completed second, research proxy',
         ...wickOutcome(r),totals};
     }
-    const closed=Object.values(next.markets).filter(m=>m.result).sort((a,b)=>b.settledAt-a.settledAt);
-    for(const old of closed.slice(512)) delete next.markets[old.ticker];
-    this.persist(next,{event:'SETTLED_ESTIMATE',asset:r.asset,ticker:r.ticker,result:r.result,
+    this.persistSettlement(next,{event:'SETTLED_ESTIMATE',asset:r.asset,ticker:r.ticker,result:r.result,
       candidates:r.candidates.length,estimatedCost:r.estimatedCost,hypotheticalPayout:r.hypotheticalPayout,
       hypotheticalNet:r.hypotheticalNet,filtersNotEvaluated:['proximity','shrinking-cushion','account-risk','available-cash']});
+    if(underdog)this.emit(underdog);
     if(r.wtiRecoveryStudy)this.emit(wtiRecoverySettlement(r));
     if(wickResult)this.emit(wickResult);
     const quote=r.study90;
@@ -505,6 +568,11 @@ export class MetalsObserver {
       modelNet:(falling.side===r.result?falling.plan.count:0)-falling.plan.estimatedCost});
     if(cushionSettlement)this.emit(cushionSettlement);
     if(shrinkSettlement)this.emit(shrinkSettlement);
+  }
+  persistSettlement(next, event) {
+    const closed=Object.values(next.markets).filter(m=>m.result).sort((a,b)=>b.settledAt-a.settledAt);
+    for(const old of closed.slice(512)) delete next.markets[old.ticker];
+    this.persist(next,event);
   }
   async tick() {
     if(this.busy) return;
@@ -546,10 +614,16 @@ export class MetalsObserver {
 }
 
 export function startFxPaperObserver(proxy) {
-  const observer=new MetalsObserver({proxy,paperMarkets:ADDITIONAL_PAPER_MARKETS,
+  const underdogEnabled=process.env.PAPER_UNDERDOG_ENABLED !== 'false';
+  const paperMarkets=underdogEnabled ? OBSERVED_MARKETS : ADDITIONAL_PAPER_MARKETS;
+  const underdogOnlyAssets=underdogEnabled
+    ? Object.keys(OBSERVED_MARKETS).filter(asset=>!Object.hasOwn(ADDITIONAL_PAPER_MARKETS,asset)) : [];
+  const observer=new MetalsObserver({proxy,paperMarkets,underdogEnabled,underdogOnlyAssets,
     store:fileObserverStore(path.join(metalsDirectory(),'fx-paper')),
     log:event=>console.log('[FX_PAPER] '+JSON.stringify(event))});
   observer.emit({event:'STARTED',assets:ADDITIONAL_PAPER_MARKETS,wickBudget:PAPER_WICK_BUDGET,liveOrders:false});
+  if(underdogEnabled) observer.emit({event:'PAPER_UNDERDOG_STARTED',assets:Object.keys(paperMarkets),
+    budget:UNDERDOG_BUDGET,maxSeconds:180});
   const tick=()=>void observer.tickPaper({settle:true});
   tick();
   observer.paperTimer=setInterval(tick,5000);
