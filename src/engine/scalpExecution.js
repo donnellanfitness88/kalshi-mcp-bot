@@ -53,16 +53,36 @@ const wtiFallingNinetyEntryWindowSeconds = 180;
 const usdCadEntryWindowSeconds = 120;
 const wickStage = Object.freeze({id:'wick_5s',minPrice:0.90});
 const fallingNinetyStage = Object.freeze({id:'falling_90_cushion_trend',budget:FALLING_NINETY_BUDGET});
-const trialWickMarkets = Object.freeze(['BTC', 'GOLD']);
+const wtiWickEntryWindowSeconds = 120;
+const eurUsdWickEntryWindowSeconds = 105;
+const trialWickRules = Object.freeze({
+  BTC: {maxPriceExclusive: .97},
+  GOLD: {maxPriceExclusive: .97},
+  COPPER: {maxSeconds: copperEntryWindowSeconds},
+  EURUSD: {maxSeconds: eurUsdWickEntryWindowSeconds},
+  WTI: {maxSeconds: wtiWickEntryWindowSeconds},
+});
 const trialLadderMarkets = Object.freeze(['BTC', 'GOLD', 'SILVER']);
+const trialFxLadderStages = Object.freeze({EURUSD: ['under_45'], USDJPY: ['under_60', 'under_45']});
+
 export function trialAllowsOrder(order) {
   if (order.kind !== 'entry' || order.sim) return true;
   if (order.mode !== 'LATE_SETTLEMENT' || order.chartSignal || order.retestSignal) return false;
-  if (order.stageId === wickStage.id) return trialWickMarkets.includes(order.asset);
+  if (order.stageId === wickStage.id) {
+    if (!Object.hasOwn(trialWickRules, order.asset)) return false;
+    const rule = trialWickRules[order.asset];
+    if (rule.maxPriceExclusive !== undefined) {
+      const yesPrice = Number(order.body?.price);
+      const price = order.side === 'yes' ? yesPrice : order.side === 'no' ? 1 - yesPrice : NaN;
+      if (!(price > 0 && price < rule.maxPriceExclusive - 1e-9)) return false;
+    }
+    return rule.maxSeconds === undefined ||
+      (order.entrySecondsRemaining > 0 && order.entrySecondsRemaining <= rule.maxSeconds);
+  }
+  if (trialFxLadderStages[order.asset]?.includes(order.stageId)) return true;
   return trialLadderMarkets.includes(order.asset) &&
     lateStagesFor(order.asset).some(stage => stage.id === order.stageId);
 }
-
 const wickAsset = asset => asset==='BTC' || isPythLateMarket(asset) || isCryptoWick(asset);
 const wickBudgetFor = asset => {
   if (isPilotWick(asset)) return PILOT_WICK_BUDGET;
@@ -971,7 +991,7 @@ export function createScalpExecutor(deps = {}) {
       const seconds = remainingSeconds(s);
       const maximumSeconds = asset === 'COPPER' ? copperEntryWindowSeconds :
         asset === 'USDCAD' ? usdCadEntryWindowSeconds :
-        asset === 'EURUSD' && wick ? 105 : 120;
+        asset === 'EURUSD' && wick ? eurUsdWickEntryWindowSeconds : 120;
       return seconds > 0 && seconds <= maximumSeconds;
     };
     if (!entryWindowOpen()) return;
@@ -982,7 +1002,7 @@ export function createScalpExecutor(deps = {}) {
       const seconds = remainingSeconds(s);
       const beforeEntryCutoff = seconds > (pilot ? PILOT_WICK_CUTOFF_SECONDS : 0);
       if (!beforeEntryCutoff) return false;
-      if (asset === 'WTI') return seconds <= 90;
+      if (asset === 'WTI') return seconds <= wtiWickEntryWindowSeconds;
       if (asset === 'SILVER') return seconds <= 150;
       return seconds < 180;
     };
@@ -1646,6 +1666,6 @@ export const scalpExecutor = createScalpExecutor({
 export function restoreScalpExecution() {
   scalpExecutor.restore(loadJournal());
   console.log('[SCALP] ' + JSON.stringify({event: 'LIVE_LINEUP_TRIAL_STARTED',
-    wickMarkets: trialWickMarkets, ladderMarkets: trialLadderMarkets}));
+    wickRules: trialWickRules, ladderMarkets: trialLadderMarkets, fxLadderStages: trialFxLadderStages}));
 }
 

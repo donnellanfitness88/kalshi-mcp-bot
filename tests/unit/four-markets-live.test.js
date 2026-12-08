@@ -1206,21 +1206,36 @@ test('EUR/USD ladder requires a flat or widening 15-second cushion for under_45'
   }
 });
 
-test('live lineup trial allows only the five selected market and strategy combinations', () => {
+test('live lineup expansion permits only the approved stages and wick rules', () => {
   const base = {kind: 'entry', mode: 'LATE_SETTLEMENT', sim: false};
+  const wick = {...base, stageId: 'wick_5s', side: 'yes', body: {price: .96}, entrySecondsRemaining: 100};
   for (const asset of MANAGED_ASSETS) {
-    assert.equal(trialAllowsOrder({...base, asset, stageId: 'wick_5s'}), ['BTC', 'GOLD'].includes(asset));
+    assert.equal(trialAllowsOrder({...wick, asset}), ['BTC', 'GOLD', 'COPPER', 'EURUSD', 'WTI'].includes(asset));
     for (const stageId of ['under_60', 'under_45', 'under_45_extra']) {
-      assert.equal(trialAllowsOrder({...base, asset, stageId}), ['BTC', 'GOLD', 'SILVER'].includes(asset));
+      const allowed = ['BTC', 'GOLD', 'SILVER'].includes(asset) ||
+        (asset === 'EURUSD' && stageId === 'under_45') ||
+        (asset === 'USDJPY' && ['under_60', 'under_45'].includes(stageId));
+      assert.equal(trialAllowsOrder({...base, asset, stageId}), allowed);
     }
     for (const stageId of [undefined, 'falling_90_cushion_trend', 'unknown']) {
       assert.equal(trialAllowsOrder({...base, asset, stageId}), false);
     }
   }
+  for (const asset of ['BTC', 'GOLD']) {
+    assert.equal(trialAllowsOrder({...wick, asset, body: {price: .97}}), false);
+    assert.equal(trialAllowsOrder({...wick, asset, side: 'no', body: {price: .03}}), false);
+    assert.equal(trialAllowsOrder({...wick, asset, side: 'no', body: {price: .0301}}), true);
+  }
+  for (const [asset, seconds] of [['COPPER', 135], ['EURUSD', 105], ['WTI', 120]]) {
+    assert.equal(trialAllowsOrder({...wick, asset, entrySecondsRemaining: seconds}), true);
+    for (const value of [0, seconds + .001, undefined]) {
+      assert.equal(trialAllowsOrder({...wick, asset, entrySecondsRemaining: value}), false);
+    }
+  }
   assert.equal(trialAllowsOrder({...base, asset: 'BTC', stageId: 'under_45', retestSignal: {}}), false);
   assert.equal(trialAllowsOrder({...base, asset: 'BTC', mode: 'SCALP', chartSignal: {}}), false);
-  assert.equal(trialAllowsOrder({...base, kind: 'exit', asset: 'EURUSD'}), true);
-  assert.equal(trialAllowsOrder({...base, asset: 'EURUSD', sim: true, stageId: 'wick_5s'}), true);
+  assert.equal(trialAllowsOrder({...base, kind: 'exit', asset: 'BRENT'}), true);
+  assert.equal(trialAllowsOrder({...base, asset: 'BRENT', sim: true, stageId: 'wick_5s'}), true);
 });
 
 test('live lineup trial blocks excluded requests before journaling and permits Silver ladder', async () => {
@@ -1268,4 +1283,50 @@ test('live lineup trial settles an existing position in an excluded market', asy
   assert.equal(f.shared.EURUSD.activeTrade, null, JSON.stringify(f.logs));
   assert.equal(f.requests.length, 0);
   assert.ok(f.logs.some(event => event.event === 'SETTLED' && event.ticker === trade.ticker));
+});
+
+
+test('live lineup expansion opens the WTI wick at two minutes with the existing late cutoff', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [remainingMs, allowed] of [[120_001, false], [120_000, true], [90_001, true], [30_000, false]]) {
+    const f = fixture({allowOrder: trialAllowsOrder, liveWick: true, selectLateStage: () => null});
+    const ctx = f.ctx('WTI');
+    ctx.s.marketCloseTs = now + remainingMs;
+    ctx.s.yesAsk = .94;
+    ctx.s.yesBid = .93;
+    f.proxy.history.WTI = Array.from({ length: 1001 }, (_, i) => ({
+      sourceAt: now - (1000 - i) * 200, price: 2010,
+    }));
+    f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price: 2010 });
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, Number(allowed), JSON.stringify(f.logs));
+  }
+});
+
+test('live lineup expansion enforces the FX ladder stage and cushion together', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [asset, milliseconds, ask, cushion, allowed] of [
+    ['EURUSD', 55_000, .97, .00020, false],
+    ['EURUSD', 40_000, .98, .00003, false],
+    ['EURUSD', 40_000, .98, .00004, true],
+    ['USDJPY', 55_000, .97, .023, false],
+    ['USDJPY', 55_000, .97, .024, true],
+    ['USDJPY', 40_000, .98, .023, true],
+  ]) {
+    const f = fixture({allowOrder: trialAllowsOrder});
+    const ctx = f.ctx(asset);
+    ctx.s.marketCloseTs = now + milliseconds;
+    ctx.s.yesAsk = ask;
+    ctx.s.yesBid = ask - .01;
+    const price = 2000 + cushion;
+    f.proxy.history[asset] = Array.from({ length: 1001 }, (_, i) => ({
+      sourceAt: now - (1000 - i) * 200,
+      price,
+    }));
+    f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price });
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, Number(allowed), JSON.stringify(f.logs));
+  }
 });
