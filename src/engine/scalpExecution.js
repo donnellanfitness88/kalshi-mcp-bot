@@ -385,7 +385,7 @@ export function createScalpExecutor(deps = {}) {
           ctx.s.marketCloseTs, now, ctx.proxy?.history?.[ctx.asset], pilot?.repeatedCrossingCushion)
       : projected;
     if (!wick && checked?.allowed && ctx.asset === 'EURUSD' && remainingSeconds(ctx.s, now) <= 60) {
-      const minimumCushion = 0.00004; // 0.4 pips.
+      const minimumCushion = 0.00013; // 1.3 pips.
       if (!Number.isFinite(checked.currentCushion) || checked.currentCushion + 1e-9 < minimumCushion) {
         return {...checked, allowed: false, reason: 'EURUSD_LADDER_CUSHION_TOO_SMALL',
           minimumCushion};
@@ -488,11 +488,12 @@ export function createScalpExecutor(deps = {}) {
       ? Math.max(pilot.minimumCushion, checked.crossingWickMinimum ?? 0) - 1e-9
       : checked.crossingWickMinimum ?? distance.minimumDistance;
     const metrics = wickMetrics(rows, now, distance.target, distance.side==='yes'?1:-1, ctx.s.marketCloseTs, floor, onHistoryFailure, maxHistoryGapMs);
-    if (!(metrics?.heldMs >= 5000)) {
+    const requiredHoldMs = ctx.asset === 'BTC' && remainingSeconds(ctx.s, now) > 120 ? 15000 : 5000;
+    if (!(metrics?.heldMs >= requiredHoldMs)) {
       const blocked={...checked,allowed:false,reason:'WICK_HOLD_UNCONFIRMED'};
       if(referenceHistory) return referenceFailure(blocked);
       return ctx.asset==='BTC'?{...blocked,referenceHistory:
-        {issue:'HOLD_BELOW_REQUIRED',heldMs:metrics?.heldMs ?? null,requiredHoldMs:5000,floor}}:blocked;
+        {issue:'HOLD_BELOW_REQUIRED',heldMs:metrics?.heldMs ?? null,requiredHoldMs,floor}}:blocked;
     }
     const result = {...checked, wickHeldMs:metrics.heldMs};
     if (pilot && checked.targetCrossings > 0 && metrics.heldMs < 15000) {
@@ -1260,10 +1261,11 @@ export function createScalpExecutor(deps = {}) {
         !ledger?.closed && !ledger?.spent && !ledger?.attempted.includes(fallingNinetyStage.id) &&
         (!ledger || ledger.side===side) && compatibleHoldings(s,'LATE_SETTLEMENT',false);
     };
+    const minimumCushion = asset === 'COPPER' ? .005 : PILOT_WICK_MARKETS[asset].minimumCushion;
     const reference=()=>{
       const p=ctx.proxy?.snapshot(asset,target,side);
       if (p?.status!=='FRESH_PROXY' || !Number.isFinite(p.estimatedCushion) ||
-          p.estimatedCushion+1e-9<PILOT_WICK_MARKETS[asset].minimumCushion ||
+          p.estimatedCushion+1e-9<minimumCushion ||
           ![15,60].every(k=>Number.isFinite(p.movement?.[k]?.cushionChange) &&
             p.movement[k].cushionChange>=-1e-9)) return null;
       return p;

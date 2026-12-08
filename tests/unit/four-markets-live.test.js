@@ -1309,8 +1309,8 @@ test('live lineup expansion enforces the FX ladder stage and cushion together', 
   t.mock.method(Date, 'now', () => now);
   for (const [asset, milliseconds, ask, cushion, allowed] of [
     ['EURUSD', 55_000, .97, .00020, false],
-    ['EURUSD', 40_000, .98, .00003, false],
-    ['EURUSD', 40_000, .98, .00004, true],
+    ['EURUSD', 40_000, .98, .00012, false],
+    ['EURUSD', 40_000, .98, .00013, true],
     ['USDJPY', 55_000, .97, .023, false],
     ['USDJPY', 55_000, .97, .024, true],
     ['USDJPY', 40_000, .98, .023, true],
@@ -1428,5 +1428,46 @@ test('live USD/CAD wick requires 2.0 pips on either side and rechecks before sub
     await f.executor.tick(ctx);
     assert.equal(f.requests.length, Number(allowed), JSON.stringify(f.logs));
     if (!allowed) assert.ok(f.logs.some(event => event.reason === 'PILOT_WICK_CUSHION_TOO_SMALL'));
+  }
+});
+
+
+test('November loss guards restore the longer BTC wick hold only outside two minutes', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [remaining, held, allowed] of [[121, 10, false], [121, 15, true], [120, 10, true]]) {
+    const f = fixture({
+      liveWick:true, entryScan:trialEntryScan, allowOrder:trialAllowsOrder, selectLateStage:()=>null,
+      getReferenceQuote:()=>({source:'CF_BENCHMARKS',price:2055,sourceTs:now,receivedAt:now}),
+      getReferenceHistory:()=>Array.from({length:401}, (_, i) => {
+        const age = (400-i)*200;
+        return {sourceTs:now-age,price:age<=held*1000?2055:2020};
+      }),
+    });
+    const ctx = f.ctx('BTC');
+    ctx.s.marketCloseTs = now + remaining*1000;
+    f.api.getMarket = async ticker=>({ticker,strike_type:'greater_or_equal',floor_strike:2000});
+    f.api.getMarketOrderbook = async()=>({orderbook_fp:{no_dollars:[['.095','10']],yes_dollars:[]}});
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, Number(allowed), JSON.stringify(f.logs));
+    if (!allowed) assert.ok(f.logs.some(e=>e.reason==='WICK_HOLD_UNCONFIRMED'));
+  }
+});
+
+test('November loss guards require half a cent for Copper Falling-90 and keep it off the live allowlist', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [cushion, allowOrder, expected] of [
+    [.003,undefined,0], [.005,undefined,1], [.006,trialAllowsOrder,0],
+  ]) {
+    const f=fixture({allowOrder,entryScan:allowOrder ? trialEntryScan : undefined});
+    const ctx=f.ctx('COPPER');
+    ctx.s.marketCloseTs=now+100000;
+    const signal={ticker:ctx.s.ticker,at:now,side:'yes',target:2000,direction:'falling'};
+    ctx.getFallingNinetySignal=()=>signal;
+    f.proxy.snapshot=()=>({status:'FRESH_PROXY',estimatedCushion:cushion,
+      movement:{15:{cushionChange:0},60:{cushionChange:0}}});
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length,expected,JSON.stringify(f.logs));
   }
 });
