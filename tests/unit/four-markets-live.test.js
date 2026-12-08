@@ -1000,18 +1000,23 @@ test('live-only metadata rolls at expiry and drops signals from the previous tic
   assert.equal(data.getFallingNinetySignal('WTI'),undefined);
 });
 
-test('USD/JPY wick requires 1.5 pips on either side before and after account checks',async()=>{
+test('USD/JPY wick requires 2.0 pips before and after account checks and caps live entries at $50',async()=>{
   const clock=Date.now, now=clock();
   Date.now=()=>now;
   try {
     for(const side of ['yes','no']) {
-      for(const [initial, final, expected] of [[.014,.014,0],[.015,.015,1],[.016,.014,0]]) {
-        const f=fixture({liveWick:true,selectLateStage:()=>null}), ctx=f.ctx('USDJPY');
+      for(const [initial, final, expected] of [[.0199,.0199,0],[.020,.020,1],[.021,.0199,0]]) {
+        const f=fixture({liveWick:true,entryScan:trialEntryScan,allowOrder:trialAllowsOrder,
+          selectLateStage:()=>null}), ctx=f.ctx('USDJPY');
         ctx.s.marketCloseTs = now + 119000;
-        ctx.s.yesAsk = side === 'yes' ? 0.92 : 0.09;
-        ctx.s.yesBid = side === 'yes' ? 0.91 : 0.08;
-        const place=f.api.placeOrder;
-        f.api.placeOrder=async body=>({...await place(body),average_fee_paid:'0.0000'});
+        const price = .925;
+        ctx.s.yesAsk = side === 'yes' ? price : .085;
+        ctx.s.yesBid = side === 'yes' ? .915 : 1 - price;
+        const place = f.api.placeOrder;
+        f.api.placeOrder = async body => {
+          const count = Number(body.count);
+          return {...await place(body), average_fee_paid: String(lateFee(count, price) / count)};
+        };
         let cushion=initial;
         f.proxy.snapshot=asset=>{
           const sign=side==='yes'?1:-1;
@@ -1031,9 +1036,18 @@ test('USD/JPY wick requires 1.5 pips on either side before and after account che
         assert.equal(f.requests.length,expected,JSON.stringify(f.logs));
         if(!expected) {
           const blocked=f.logs.find(e=>e.reason==='USDJPY_WICK_CUSHION_TOO_SMALL');
-          assert.equal(blocked?.shrinkingGuard.minimumCushion,.015);
+          assert.equal(blocked?.shrinkingGuard.minimumCushion,.020);
           assert.equal(blocked?.shrinkingGuard.targetCrossings,0);
-        } else assert.equal(ctx.s.activeTrade?.side,side,JSON.stringify(f.logs));
+        } else {
+          const count = Number(f.requests[0].count);
+          assert.equal(ctx.s.activeTrade?.side, side);
+          assert.equal(ctx.s.activeTrade.sim, false);
+          assert.ok(Number.isInteger(count));
+          assert.ok(count * price + lateFee(count, price) <= 50);
+          assert.ok((count + 1) * price <= 50);
+          assert.ok((count + 1) * price + lateFee(count + 1, price) > 50);
+          assert.ok(ctx.s.activeTrade.originalCost <= 50);
+        }
       }
     }
   } finally { Date.now=clock; }
@@ -1210,7 +1224,9 @@ test('live lineup expansion permits only the approved stages and wick rules', ()
   const base = {kind: 'entry', mode: 'LATE_SETTLEMENT', sim: false};
   const wick = {...base, stageId: 'wick_5s', side: 'yes', body: {price: .96}, entrySecondsRemaining: 100, shrinkingGuard: {currentCushion: .00020}};
   for (const asset of MANAGED_ASSETS) {
-    assert.equal(trialAllowsOrder({...wick, asset}), ['BTC', 'GOLD', 'COPPER', 'EURUSD', 'WTI', 'USDCAD'].includes(asset));
+    const shrinkingGuard = {currentCushion: asset === 'USDJPY' ? .020 : .00020};
+    assert.equal(trialAllowsOrder({...wick, asset, shrinkingGuard}),
+      ['BTC', 'GOLD', 'COPPER', 'EURUSD', 'WTI', 'USDCAD', 'USDJPY'].includes(asset));
     for (const stageId of ['under_60', 'under_45', 'under_45_extra']) {
       const allowed = ['BTC', 'GOLD', 'SILVER'].includes(asset) ||
         (asset === 'EURUSD' && stageId === 'under_45') ||
@@ -1339,6 +1355,9 @@ test('live entry scan uses the approved pre-book timing and stages', () => {
   assert.equal(trialEntryScan('EURUSD', 50).ladder, false);
   assert.equal(trialEntryScan('EURUSD', 44).ladder, true);
   assert.equal(trialEntryScan('USDJPY', 59).ladder, true);
+  assert.equal(trialEntryScan('USDJPY', 120).wick, true);
+  assert.equal(trialEntryScan('USDJPY', 120.001).wick, false);
+  assert.equal(trialEntryScan('USDJPY', 0).wick, false);
   assert.equal(trialEntryScan('WTI', 121).wick, false);
   assert.equal(trialEntryScan('WTI', 120).wick, true);
   assert.equal(trialEntryScan('WTI', 30).wick, false);

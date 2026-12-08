@@ -61,6 +61,7 @@ const trialWickRules = Object.freeze({
   COPPER: {maxSeconds: copperEntryWindowSeconds},
   EURUSD: {maxSeconds: eurUsdWickEntryWindowSeconds},
   WTI: {maxSeconds: wtiWickEntryWindowSeconds},
+  USDJPY: {maxSeconds: 120, minimumCushion: 0.020, budget: 50}, // 2.0 pips.
   USDCAD: {maxSeconds: usdCadEntryWindowSeconds, minimumCushion: 0.00020}, // 2.0 pips.
 });
 const trialLadderMarkets = Object.freeze(['BTC', 'GOLD', 'SILVER']);
@@ -440,7 +441,7 @@ export function createScalpExecutor(deps = {}) {
       }
     }
     if (ctx.asset === 'USDJPY') {
-      const usdJpyWickMinimum = 0.015; // 1.5 pips.
+      const usdJpyWickMinimum = trialWickRules.USDJPY.minimumCushion;
       if (!(checked.currentCushion + 1e-9 >= usdJpyWickMinimum)) {
         return {...checked, allowed: false, reason: 'USDJPY_WICK_CUSHION_TOO_SMALL',
           minimumCushion: usdJpyWickMinimum};
@@ -1071,7 +1072,8 @@ export function createScalpExecutor(deps = {}) {
             q.price>=wickStage.minPrice && q.price<1 &&
             (insideFinalTwoMinutes || q.price<=0.979) &&
             Number.isFinite(q.size) && q.size>=1)
-          return {shouldEnter:true,direction:side==='yes'?'UP':'DOWN',stage:{...wickStage,budget:wickBudgetFor(asset)}};
+          return {shouldEnter:true,direction:side==='yes'?'UP':'DOWN',
+            stage:{...wickStage,budget:trialWickRules[asset]?.budget ?? wickBudgetFor(asset)}};
       }
       return {shouldEnter:false};
     }
