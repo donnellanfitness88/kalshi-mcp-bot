@@ -12,7 +12,7 @@ import { metalBook, metalShrinkingCheck } from '../research/metalsObserver.js';
 import { startSession, startDay } from './riskManager.js';
 import { benchmarkFeed } from '../prices/cfBenchmarks.js';
 import { evaluateShrinkingCushion } from './shrinkingCushion.js';
-import { repeatedCrossingGuard } from './repeatedCrossingGuard.js';
+import { ENTRY_CROSSING_LOOKBACK_MS, lateEntryCrossingGuard } from './repeatedCrossingGuard.js';
 import { entryCrossingBuffer } from './silverEntryBuffer.js';
 import { evaluateLateProximity } from './lateProximity.js';
 import fs from 'node:fs';
@@ -343,6 +343,17 @@ export function createScalpExecutor(deps = {}) {
   const getReferenceHistory = deps.getReferenceHistory ?? (asset => benchmarkFeed.getHistory(asset));
   const getBtcReferenceDiagnostics = deps.getBtcReferenceDiagnostics ?? (() => benchmarkFeed.getBtcDiagnostics?.() ?? null);
   let shrinkingGuards = {};
+  function crossingCheck(ctx, distance, check, now = Date.now(), history) {
+    if (!check?.allowed) return check;
+    const {asset, s} = ctx;
+    if (isPythLateMarket(asset)) {
+      return lateEntryCrossingGuard(check, asset, distance.side, distance.target, s.marketCloseTs, now,
+        ctx.proxy?.history?.[asset], PILOT_WICK_MARKETS[asset]?.repeatedCrossingCushion);
+    }
+    const buffer = isCryptoWick(asset) ? distance.target * .005 : asset === 'BTC' ? 50 : undefined;
+    return buffer === undefined ? check : lateEntryCrossingGuard(check, asset, distance.side, distance.target,
+      s.marketCloseTs, now, history ?? getReferenceHistory(asset), buffer);
+  }
   function shrinkingCheck(ctx, distance, stage, wick = false) {
     const stageBudget = stage.budget;
     const key = wick ? 'wick:'+ctx.asset+':'+distance.side : ctx.asset;
@@ -350,6 +361,7 @@ export function createScalpExecutor(deps = {}) {
     const extraOptions=wick ? {stabilizationSeconds:5,requireLongAlways:isPythLateMarket(ctx.asset),requireStableAlways:ctx.asset==='COPPER'} : stageBudget===900?{stabilizationSeconds:5,requireLongAlways:true}:{};
     const pilot = PILOT_WICK_MARKETS[ctx.asset];
     const pythLate = isPythLateMarket(ctx.asset);
+    const referenceRows = pythLate ? undefined : getReferenceHistory(ctx.asset);
     const maxHistoryGapMs = pythLate ? PYTH_LIVE_MAX_HISTORY_GAP_MS : undefined;
     let referenceHistory;
     const onHistoryFailure = ctx.asset === 'BTC' || pythLate ? detail => { referenceHistory = detail; } : null;
@@ -362,7 +374,7 @@ export function createScalpExecutor(deps = {}) {
       history:ctx.proxy?.history?.[ctx.asset],previous:shrinkingGuards[key],
       secondsRemaining:remainingSeconds(ctx.s),requireLongRecovery,...extraOptions,
       projectedLookbackSeconds:wick && ctx.asset==='WTI' ? 20 : undefined,maxHistoryGapMs,onHistoryFailure,at:Date.now()
-    }) : evaluateShrinkingCushion({ history:getReferenceHistory(ctx.asset),
+    }) : evaluateShrinkingCushion({ history:referenceRows,
       asset:ctx.asset,ticker:ctx.s.ticker,side:distance.side,target:distance.target,
       minimumDistance:distance.minimumDistance, rapidDropMinimum:ctx.asset === 'BTC' && !wick ? 50 : distance.minimumDistance,
       secondsRemaining:remainingSeconds(ctx.s),
@@ -387,10 +399,7 @@ export function createScalpExecutor(deps = {}) {
     }
     const now = Date.now();
     const projected = entryCrossingBuffer(check, ctx.asset, remainingSeconds(ctx.s, now), now);
-    const checked = projected?.allowed && isPythLateMarket(ctx.asset)
-      ? repeatedCrossingGuard(projected, ctx.asset, distance.side, distance.target,
-          ctx.s.marketCloseTs, now, ctx.proxy?.history?.[ctx.asset], pilot?.repeatedCrossingCushion)
-      : projected;
+    const checked = crossingCheck(ctx, distance, projected, now, referenceRows);
     if (!wick && checked?.allowed && ctx.asset === 'EURUSD' && remainingSeconds(ctx.s, now) <= 60) {
       const minimumCushion = 0.00013; // 1.3 pips.
       if (!Number.isFinite(checked.currentCushion) || checked.currentCushion + 1e-9 < minimumCushion) {
@@ -490,7 +499,7 @@ export function createScalpExecutor(deps = {}) {
     }
     const rows = isPythLateMarket(ctx.asset)
       ? ctx.proxy.history[ctx.asset].map(p=>({sourceTs:Math.trunc(p.sourceAt),price:p.price}))
-      : getReferenceHistory(ctx.asset);
+      : referenceRows;
     const floor = ctx.asset === 'BRENT'
       ? Math.max(pilot.minimumCushion, checked.crossingWickMinimum ?? 0) - 1e-9
       : checked.crossingWickMinimum ?? distance.minimumDistance;
@@ -1101,10 +1110,13 @@ export function createScalpExecutor(deps = {}) {
       if (retryNow() - (lateChecks.get(key) ?? -Infinity) < SCALP_CONFIG.lateRetryMs) return;
       lateChecks.set(key, retryNow());
     }
-    const checkCryptoTier = distance => cryptoWickTier({
-      history: ctx.getReferenceHistory?.() ?? [], asset, ticker, side: distance.side,
-      target: distance.target, close: s.marketCloseTs, now: Date.now(), guards: shrinkingGuards,
-    });
+    const checkCryptoTier = distance => {
+      const history = ctx.getReferenceHistory?.() ?? [];
+      const now = Date.now();
+      const tier = cryptoWickTier({history, asset, ticker, side: distance.side,
+        target: distance.target, close: s.marketCloseTs, now, guards: shrinkingGuards});
+      return crossingCheck(ctx, distance, tier, now, history);
+    };
     let initialTier;
     if (mode === 'LATE_SETTLEMENT') {
       const check = await proximity(ctx, signal);
@@ -1274,6 +1286,11 @@ export function createScalpExecutor(deps = {}) {
           p.estimatedCushion+1e-9<minimumCushion ||
           ![15,60].every(k=>Number.isFinite(p.movement?.[k]?.cushionChange) &&
             p.movement[k].cushionChange>=-1e-9)) return null;
+      const crossing = crossingCheck(ctx, {side,target}, {allowed:true, reason:'SHRINK_OK'});
+      if (!crossing.allowed) {
+        entryBlocked(asset,crossing.reason,{strategy:fallingNinetyStage.id,shrinkingGuard:crossing});
+        return null;
+      }
       return p;
     };
     if (!eligible()) return;
@@ -1706,6 +1723,7 @@ export const scalpExecutor = createScalpExecutor({
 export function restoreScalpExecution() {
   scalpExecutor.restore(loadJournal());
   console.log('[SCALP] ' + JSON.stringify({event: 'LIVE_LINEUP_TRIAL_STARTED',
-    wickRules: trialWickRules, ladderMarkets: trialLadderMarkets, earlyLadderSeconds, fxLadderStages: trialFxLadderStages}));
+    wickRules: trialWickRules, ladderMarkets: trialLadderMarkets, earlyLadderSeconds, fxLadderStages: trialFxLadderStages,
+    crossingLookbackSeconds: ENTRY_CROSSING_LOOKBACK_MS / 1000}));
 }
 

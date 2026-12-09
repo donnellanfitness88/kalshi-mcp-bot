@@ -2,6 +2,7 @@ import WebSocket from 'ws';
 import { buildHeaders } from '../kalshi/client.js';
 import { scalpExecutor } from './scalpExecution.js';
 import { state } from './state.js';
+import { ENTRY_REFERENCE_RETENTION_MS } from './repeatedCrossingGuard.js';
 import { CRYPTO_WICK_ASSETS as assets, cryptoWickEnabled } from './cryptoWickTiers.js';
 
 const fast = ['SOL', 'XRP', 'DOGE'];
@@ -53,7 +54,7 @@ function connect() {
       const sourceTs = fast.includes(asset) ? sourceTime : Math.floor(sourceTime / 1000) * 1000;
       if (sourceTs <= (rows.at(-1)?.sourceTs ?? 0)) return;
       rows.push({ sourceTs, price });
-      history.set(asset, rows.filter(row => row.sourceTs >= at - 125000));
+      history.set(asset, rows.filter(row => row.sourceTs >= at - ENTRY_REFERENCE_RETENTION_MS));
     } catch { /* Malformed messages leave the last valid reading to expire. */ }
   });
   socket.on('error', error => console.warn('[CRYPTO_WICK] CF socket', error.message));

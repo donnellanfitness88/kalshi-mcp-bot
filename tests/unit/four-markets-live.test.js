@@ -64,11 +64,13 @@ test('every tier uses the requested fee-inclusive incremental budget',async()=>{
     assert.equal(f.saved().pending,null);
   }
 });
-test('new markets never use BTC fixed distance: small positive proxy cushion qualifies',async()=>{
+test('Gold ladder applies the Gold crossing buffer after a near-strike move',async()=>{
   const f=fixture();f.proxy.snapshot=asset=>{
     const at=Date.now();f.proxy.history[asset]=Array.from({length:1551},(_,i)=>({sourceAt:at-310000+i*200,price:2000.0001}));
     return {status:'FRESH_PROXY',sourceAt:at,price:2000.0001};};
-  await f.executor.tick(f.ctx('GOLD'));assert.equal(f.requests.length,1,JSON.stringify(f.logs));
+  await f.executor.tick(f.ctx('GOLD'));
+  assert.equal(f.requests.length,0,JSON.stringify(f.logs));
+  assert.ok(f.logs.some(event => event.reason === 'STRIKE_APPROACH_BUFFER'));
 });
 test('stale feed, wrong winning side, missing continuous history and wrong exchange all block',async()=>{
   for(const defect of ['stale','losing','history','exchange']) {
@@ -567,7 +569,7 @@ test('silver wick uses the final 60-second range to reject a cushion at or insid
 test('BTC wick uses directional book depth and stays separate from stage five spend', async () => {
   const quote=()=>({source:'CF_BENCHMARKS',price:2100,sourceTs:Date.now(),receivedAt:Date.now()});
   const f=fixture({liveWick:true,selectLateStage:()=>null,getReferenceQuote:quote,
-    getReferenceHistory:()=>{const now=Date.now();return Array.from({length:401},(_,i)=>({sourceTs:now-(400-i)*200,price:2100}));}});
+    getReferenceHistory:()=>{const now=Date.now();return Array.from({length:1551},(_,i)=>({sourceTs:now-(1550-i)*200,price:2100}));}});
   f.api.getMarket=async ticker=>({ticker,strike_type:'greater_or_equal',floor_strike:2000});
   f.api.getMarketOrderbook=async()=>({orderbook_fp:{no_dollars:[['0.0950','3.00']],yes_dollars:[]}});
   await f.executor.tick(f.ctx('BTC'));
@@ -600,8 +602,8 @@ test('all live altcoin wick entries are limited to the final two minutes', async
     const ctx = f.ctx(asset);
     ctx.s.ticker = 'KX' + asset + '15M-TEST';
     ctx.s.marketCloseTs = now + remainingMs;
-    ctx.getReferenceHistory = () => Array.from({ length: 601 }, (_, i) => ({
-      sourceTs: now - (600 - i) * 200, price: target - .000186,
+    ctx.getReferenceHistory = () => Array.from({ length: 1551 }, (_, i) => ({
+      sourceTs: now - (1550 - i) * 200, price: target - .000186,
     }));
     f.api.getMarket = async ticker => ({
       ticker, status: 'open', strike_type: 'greater_or_equal', floor_strike: target, exchange_index: 2,
@@ -692,13 +694,13 @@ test('copper wick respects its entry cutoff and the 60-second projected crossing
     { cushion: .0085, ageMs: 15_646, blocked: true, remainingMs: 163_154 },
     { cushion: .0085, ageMs: 15_646, blocked: true, remainingMs: 135_001 },
     { cushion: .0085, ageMs: 15_646, blocked: false, remainingMs: 135_000 },
-    { cushion: .003, ageMs: 13_655, blocked: true },
+    { cushion: .0036, ageMs: 13_655, blocked: true },
     { cushion: .0055, ageMs: 41_728, blocked: true },
     { cushion: .0055, ageMs: 60_000, blocked: true },
     { cushion: .006, ageMs: 13_655, blocked: false },
-    { cushion: .003, ageMs: 60_001, blocked: false },
-    { cushion: .003, ageMs: 13_655, blocked: false, reason: 'SHRINK_LONG_TREND_RECOVERY' },
-    { cushion: .003, ageMs: 13_655, blocked: true, reason: 'SHRINK_LONG_TREND_RECOVERY', earlierWarning: true },
+    { cushion: .0036, ageMs: 60_001, blocked: false },
+    { cushion: .0036, ageMs: 13_655, blocked: false, reason: 'SHRINK_LONG_TREND_RECOVERY' },
+    { cushion: .0036, ageMs: 13_655, blocked: true, reason: 'SHRINK_LONG_TREND_RECOVERY', earlierWarning: true },
   ]) {
     const f = fixture({ liveWick: true, selectLateStage: () => null });
     const ctx = f.ctx('COPPER');
@@ -708,9 +710,9 @@ test('copper wick respects its entry cutoff and the 60-second projected crossing
     ctx.s.yesBid = .92;
     ctx.s.yesAskSize = 100;
     const price = 2000 + cushion;
-    f.proxy.history.COPPER = Array.from({ length: 1001 }, (_, i) => ({
-      sourceAt: now - (1000 - i) * 200,
-      price: price - Math.min((1000 - i) * .000005, .0015),
+    f.proxy.history.COPPER = Array.from({ length: 1551 }, (_, i) => ({
+      sourceAt: now - (1550 - i) * 200,
+      price: price - Math.min((1550 - i) * .000005, .0015),
     }));
     f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price });
     f.executor.restore({ ...f.executor.snapshot(), shrinkingGuards: {
@@ -1051,9 +1053,9 @@ test('USD/JPY wick requires 2.0 pips before and after account checks and caps li
         let cushion=initial;
         f.proxy.snapshot=asset=>{
           const sign=side==='yes'?1:-1;
-          const history=Array.from({length:1001},(_,i)=>({
-            sourceAt:now-200000+i*200,
-            price:2000+sign*(cushion-(1000-i)*.000005),
+          const history=Array.from({length: 1551},(_,i)=>({
+            sourceAt:now-310000+i*200,
+            price:2000+sign*(cushion-(1550 - i)*.000005),
           }));
           f.proxy.history[asset]=history;
           return {status:'FRESH_PROXY',sourceAt:now,price:history.at(-1).price};
@@ -1183,8 +1185,8 @@ test('EUR/USD ladder enforces the 0.4-pip floor in the final minute', async t =>
     ctx.s.yesAsk = price;
     ctx.s.yesBid = price - .01;
     const referencePrice = 2000 + cushion;
-    f.proxy.history.EURUSD = Array.from({ length: 1001 }, (_, i) => ({
-      sourceAt: now - (1000 - i) * 200,
+    f.proxy.history.EURUSD = Array.from({ length: 1551 }, (_, i) => ({
+      sourceAt: now - (1550 - i) * 200,
       price: referencePrice,
     }));
     f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price: referencePrice });
@@ -1210,8 +1212,8 @@ test('USD/JPY ladder applies the 2.4-pip floor only to under_60', async t => {
     ctx.s.yesAsk = ask;
     ctx.s.yesBid = ask - .01;
     const price = 2000 + cushion;
-    f.proxy.history.USDJPY = Array.from({ length: 1001 }, (_, i) => ({
-      sourceAt: now - (1000 - i) * 200,
+    f.proxy.history.USDJPY = Array.from({ length: 1551 }, (_, i) => ({
+      sourceAt: now - (1550 - i) * 200,
       price,
     }));
     f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price });
@@ -1238,8 +1240,8 @@ test('EUR/USD ladder requires a flat or widening 15-second cushion for under_45'
     ctx.s.yesAsk = ask;
     ctx.s.yesBid = ask - .01;
     const price = 2000.00020;
-    f.proxy.history.EURUSD = Array.from({ length: 1001 }, (_, i) => {
-      const ageMs = (1000 - i) * 200;
+    f.proxy.history.EURUSD = Array.from({ length: 1551 }, (_, i) => {
+      const ageMs = (1550 - i) * 200;
       return { sourceAt: now - ageMs, price: price - change * Math.min(ageMs, 15_000) / 15_000 };
     });
     f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price });
@@ -1344,8 +1346,8 @@ test('live lineup expansion opens the WTI wick at two minutes with the existing 
     ctx.s.marketCloseTs = now + remainingMs;
     ctx.s.yesAsk = .94;
     ctx.s.yesBid = .93;
-    f.proxy.history.WTI = Array.from({ length: 1001 }, (_, i) => ({
-      sourceAt: now - (1000 - i) * 200, price: 2010,
+    f.proxy.history.WTI = Array.from({ length: 1551 }, (_, i) => ({
+      sourceAt: now - (1550 - i) * 200, price: 2010,
     }));
     f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price: 2010 });
     await f.executor.tick(ctx);
@@ -1370,8 +1372,8 @@ test('live lineup expansion enforces the FX ladder stage and cushion together', 
     ctx.s.yesAsk = ask;
     ctx.s.yesBid = ask - .01;
     const price = 2000 + cushion;
-    f.proxy.history[asset] = Array.from({ length: 1001 }, (_, i) => ({
-      sourceAt: now - (1000 - i) * 200,
+    f.proxy.history[asset] = Array.from({ length: 1551 }, (_, i) => ({
+      sourceAt: now - (1550 - i) * 200,
       price,
     }));
     f.proxy.snapshot = () => ({ status: 'FRESH_PROXY', sourceAt: now, price });
@@ -1392,8 +1394,8 @@ test('Gold early ladder reuses the $50 stage and its 97-cent threshold', async t
     ctx.s.yesAsk = ask;
     ctx.s.yesBid = ask - .01;
     f.proxy.snapshot = () => {
-      f.proxy.history.GOLD = Array.from({length: 401}, (_, i) => ({
-        sourceAt: now - (400 - i) * 200, price: 2010,
+      f.proxy.history.GOLD = Array.from({length: 1551}, (_, i) => ({
+        sourceAt: now - (1550 - i) * 200, price: 2010,
       }));
       return {status: 'FRESH_PROXY', sourceAt: now, price: 2010};
     };
@@ -1502,8 +1504,8 @@ test('live USD/CAD wick requires 2.0 pips on either side and rechecks before sub
     ctx.s.yesBid = side === 'yes' ? .93 : .06;
     const setCushion = cushion => {
       const price = 2000 + (side === 'yes' ? cushion : -cushion);
-      f.proxy.history.USDCAD = Array.from({length:1001}, (_, i) => ({
-        sourceAt:now - (1000 - i) * 200, price,
+      f.proxy.history.USDCAD = Array.from({length: 1551}, (_, i) => ({
+        sourceAt:now - (1550 - i) * 200, price,
       }));
       f.proxy.snapshot = () => ({status:'FRESH_PROXY', sourceAt:now, price});
     };

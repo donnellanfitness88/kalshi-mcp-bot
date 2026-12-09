@@ -1,4 +1,6 @@
 const minimum = { EURUSD: 0.00030, USDJPY: 0.030, GOLD: 4, SILVER: 0.10 };
+export const ENTRY_CROSSING_LOOKBACK_MS = 300_000;
+export const ENTRY_REFERENCE_RETENTION_MS = ENTRY_CROSSING_LOOKBACK_MS + 10_000;
 
 function scanCrossings(history, start, target) {
   let crossings = 0;
@@ -9,14 +11,15 @@ function scanCrossings(history, start, target) {
   // Source updates are ordered and deduplicated at ingestion. A pre-window
   // sample establishes coverage only; both sides of a flip must be in-window.
   for (const point of history) {
-    if (point.sourceAt < start) {
-      previousTime = point.sourceAt;
+    const sourceAt = point.sourceAt ?? point.sourceTs;
+    if (sourceAt < start) {
+      previousTime = sourceAt;
       continue;
     }
-    if (point.sourceAt > (previousTime === undefined ? start : Math.max(start, previousTime)) + 2500 ||
-        (previousTime === undefined && point.sourceAt !== start))
+    if (sourceAt > (previousTime === undefined ? start : Math.max(start, previousTime)) + 2500 ||
+        (previousTime === undefined && sourceAt !== start))
       complete = false;
-    previousTime = point.sourceAt;
+    previousTime = sourceAt;
     const distance = point.price - target;
     closest = Math.min(closest, Math.abs(distance));
     const sign = Math.sign(distance);
@@ -28,31 +31,43 @@ function scanCrossings(history, start, target) {
 }
 
 export function repeatedCrossingGuard(check, asset, side, target, close, now, history,
-  repeatedMinimum = minimum[asset], lookbackMs = 180000) {
+  repeatedMinimum = minimum[asset], lookbackMs = 180000, nearStrikeDistance) {
   if (!check?.allowed || repeatedMinimum === undefined) return check;
   const start = close - lookbackMs;
   const latest = history?.at(-1);
+  const latestAt = latest?.sourceAt ?? latest?.sourceTs;
   if (!Number.isFinite(close) || now < start || now >= close || !Number.isFinite(target) ||
-      target <= 0 || !['yes', 'no'].includes(side) || !Number.isFinite(latest?.sourceAt) ||
-      latest.sourceAt > now || now - latest.sourceAt > 2000 || !Number.isFinite(latest.price)) {
+      target <= 0 || !['yes', 'no'].includes(side) || !Number.isFinite(latestAt) ||
+      latestAt > now || now - latestAt > 2000 || !Number.isFinite(latest.price)) {
     return { ...check, allowed: false, reason: 'CROSSING_DATA_UNAVAILABLE' };
   }
 
-  const {crossings, complete} = scanCrossings(history, start, target);
+  const {crossings, complete, closest} = scanCrossings(history, start, target);
   const cushion = (side === 'yes' ? 1 : -1) * (latest.price - target);
-  const repeatedBufferRequired = crossings >= 2 || !complete;
-  const firstCrossingBufferRequired = asset === 'USDJPY' && crossings === 1 && complete;
+  const tolerance = 4 * Number.EPSILON * Math.max(target, latest.price);
+  const checkApproach = nearStrikeDistance !== undefined;
+  const nearStrike = checkApproach && closest <= nearStrikeDistance + tolerance;
+  const repeatedBufferRequired = crossings >= 2 || !complete ||
+    (checkApproach && (crossings > 0 || nearStrike));
+  const firstCrossingBufferRequired = !checkApproach && asset === 'USDJPY' && crossings === 1 && complete;
   const required = repeatedBufferRequired || firstCrossingBufferRequired;
   const buffer = firstCrossingBufferRequired ? 0.015 : repeatedMinimum;
-  const tolerance = 4 * Number.EPSILON * Math.max(target, latest.price);
   const allowed = !required || cushion + tolerance >= buffer;
-  const blockedReason = firstCrossingBufferRequired ? 'FIRST_CROSSING_BUFFER' : 'REPEATED_CROSSING_BUFFER';
+  const blockedReason = firstCrossingBufferRequired ? 'FIRST_CROSSING_BUFFER'
+    : checkApproach && crossings < 2 && complete ? 'STRIKE_APPROACH_BUFFER' : 'REPEATED_CROSSING_BUFFER';
   return { ...check, allowed, reason: allowed ? check.reason : blockedReason,
     targetCrossings: crossings, crossingLookbackMs: lookbackMs, crossingHistoryComplete: complete, crossingBufferRequired: required,
     crossingMinimum: buffer, crossingSignedCushion: cushion,
-    crossingWickMinimum: repeatedBufferRequired ? repeatedMinimum : undefined };
+    crossingWickMinimum: repeatedBufferRequired ? repeatedMinimum : undefined,
+    ...(checkApproach ? {nearStrike, nearStrikeDistance, closestStrikeDistance: closest} : {}) };
 }
 
+
+export function lateEntryCrossingGuard(check, asset, side, target, close, now, history, buffer = minimum[asset]) {
+  // Use the market's existing crossing buffer to scale the near-strike band.
+  return repeatedCrossingGuard(check, asset, side, target, close, now, history,
+    buffer, ENTRY_CROSSING_LOOKBACK_MS, buffer / 3);
+}
 
 export function fxWickVolatilityGuard(check, asset, target, close, history, range60) {
   if (!check?.allowed) return check;

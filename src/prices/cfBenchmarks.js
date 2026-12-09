@@ -1,5 +1,6 @@
 import WebSocket from 'ws';
 import { buildHeaders } from '../kalshi/client.js';
+import { ENTRY_REFERENCE_RETENTION_MS } from '../engine/repeatedCrossingGuard.js';
 
 const URL = 'wss://external-api-ws.kalshi.com/trade-api/ws/v2';
 const INDEX_ASSETS = { BRTI: 'BTC', ETHUSD_RTI: 'ETH' };
@@ -36,10 +37,12 @@ export class BenchmarkFeed {
       return false;
     }
     const first = !this.quotes[asset];
+    const retainMs = asset === 'BTC' ? ENTRY_REFERENCE_RETENTION_MS : 65000;
+    const capacity = asset === 'BTC' ? 2000 : 500;
     const retained = [...(this.history[asset] ?? []), {price,sourceTs}]
-      .filter(p => p.sourceTs >= sourceTs-65000);
-    if (diagnostics) diagnostics.capacityTrimmed += Math.max(0, retained.length - 500);
-    this.history[asset] = retained.slice(-500);
+      .filter(p => p.sourceTs >= sourceTs-retainMs);
+    if (diagnostics) diagnostics.capacityTrimmed += Math.max(0, retained.length - capacity);
+    this.history[asset] = retained.slice(-capacity);
     this.quotes[asset] = { price, sourceTs, receivedAt: now, source: 'CF_BENCHMARKS' };
     if (first) this.log(`${asset} reference ready (${m.index_id})`);
     return true;

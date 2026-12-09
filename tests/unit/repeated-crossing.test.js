@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { repeatedCrossingGuard, fxWickVolatilityGuard } from '../../src/engine/repeatedCrossingGuard.js';
+import { repeatedCrossingGuard, fxWickVolatilityGuard, lateEntryCrossingGuard } from '../../src/engine/repeatedCrossingGuard.js';
 
 for (const [asset, buffer] of Object.entries({EURUSD:.0003, USDJPY:.03, GOLD:4, SILVER:.1})) {
   for (const [side, sign] of [['yes',1],['no',-1]]) {
@@ -10,7 +10,7 @@ for (const [asset, buffer] of Object.entries({EURUSD:.0003, USDJPY:.03, GOLD:4, 
       assert.equal(evaluate([1,0,buffer/2]).allowed,true);
       assert.equal(evaluate([1,-1,0,buffer/2]).allowed,false);
       assert.equal(evaluate([1,-1,buffer]).allowed,true);
-      assert.equal(evaluate([1,-1,-buffer]).allowed,true); // Only one flip; independent side guards still apply.
+      assert.equal(evaluate([1,-1,-buffer]).allowed,asset !== 'USDJPY');
       assert.equal(evaluate([1,-1,1,-buffer]).allowed,false);
       assert.equal(evaluate([buffer/2],50000).allowed,false);
       assert.equal(evaluate([buffer],50000).allowed,true);
@@ -84,4 +84,46 @@ test('GBP/USD full-window volatility guard compares the 60-second range to the c
   assert.equal(check(0.00025).reason, 'GBPUSD_WICK_RANGE_EXCEEDS_CUSHION');
   assert.equal(check(0.00021).allowed, true);
   assert.equal(check(null).reason, 'GBPUSD_WICK_RANGE_UNAVAILABLE');
+});
+
+
+test('live CAD and JPY apply the crossing buffer to early crosses and near touches', () => {
+  const close = 900_000;
+  const now = 780_000;
+  for (const [asset, target, buffer, cushion] of [
+    ['USDCAD', 1.42359, .00030, .00021],
+    ['USDJPY', 161.320, .030, .025],
+  ]) {
+    for (const side of ['yes', 'no']) {
+      const sign = side === 'yes' ? 1 : -1;
+      const history = Array.from({length: 182}, (_, i) => ({
+        sourceAt: 599_000 + i * 1000, price: target + sign * cushion,
+      }));
+      const check = () => lateEntryCrossingGuard({allowed: true}, asset, side, target,
+        close, now, history, buffer);
+      history[0].price = target; // Just outside five minutes.
+      assert.equal(check().allowed, true);
+      history[30].price = target + sign * buffer / 3;
+      assert.equal(check().nearStrike, true);
+      assert.equal(check().targetCrossings, 0);
+      assert.equal(check().reason, 'STRIKE_APPROACH_BUFFER');
+      history[30].price = target - sign * cushion;
+      assert.equal(check().targetCrossings, 2);
+      assert.equal(check().reason, 'REPEATED_CROSSING_BUFFER');
+      history.at(-1).price = target + sign * buffer;
+      assert.equal(check().allowed, true);
+    }
+  }
+});
+
+test('live benchmark guard uses sourceTs and requires the buffer after one flip', () => {
+  const history = Array.from({length: 181}, (_, i) => ({
+    sourceTs: 600_000 + i * 1000, price: 100_000 + (i < 60 ? -30 : 40),
+  }));
+  const result = lateEntryCrossingGuard({allowed:true}, 'BTC', 'yes', 100_000,
+    900_000, 780_000, history, 50);
+  assert.equal(result.crossingHistoryComplete, true);
+  assert.equal(result.targetCrossings, 1);
+  assert.equal(result.nearStrike, false);
+  assert.equal(result.reason, 'STRIKE_APPROACH_BUFFER');
 });
