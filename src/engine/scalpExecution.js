@@ -65,6 +65,7 @@ const trialWickRules = Object.freeze({
   USDCAD: {maxSeconds: usdCadEntryWindowSeconds, minimumCushion: 0.00020}, // 2.0 pips.
 });
 const trialLadderMarkets = Object.freeze(['BTC', 'GOLD', 'SILVER']);
+const earlyLadderSeconds = Object.freeze({BTC: 100, GOLD: 100});
 const trialFxLadderStages = Object.freeze({EURUSD: ['under_45'], USDJPY: ['under_60', 'under_45']});
 
 function trialAllowsLadderStage(asset, stageId) {
@@ -230,7 +231,11 @@ export function lateStage(seconds, asset = 'BTC', ledger = null) {
 }
 export function productionLateStage(seconds, asset, ledger) {
   if (isPilotWick(asset)) return null;
-  if ((asset === 'BTC' || isPythLateMarket(asset)) && seconds >= 60) return null;
+  if ((asset === 'BTC' || isPythLateMarket(asset)) && seconds >= 60) {
+    if (seconds > (earlyLadderSeconds[asset] ?? 0)) return null;
+    // Use the same stage ID so an earlier fill counts against the existing budget.
+    return lateStagesFor(asset).find(stage => stage.id === 'under_60');
+  }
   return lateStage(seconds, asset, ledger);
 }
 
@@ -1702,6 +1707,6 @@ export const scalpExecutor = createScalpExecutor({
 export function restoreScalpExecution() {
   scalpExecutor.restore(loadJournal());
   console.log('[SCALP] ' + JSON.stringify({event: 'LIVE_LINEUP_TRIAL_STARTED',
-    wickRules: trialWickRules, ladderMarkets: trialLadderMarkets, fxLadderStages: trialFxLadderStages}));
+    wickRules: trialWickRules, ladderMarkets: trialLadderMarkets, earlyLadderSeconds, fxLadderStages: trialFxLadderStages}));
 }
 

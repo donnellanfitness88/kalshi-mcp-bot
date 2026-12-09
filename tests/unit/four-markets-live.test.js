@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createScalpExecutor,lateFee,lateStage,trialAllowsOrder,trialEntryScan} from '../../src/engine/scalpExecution.js';
+import {createScalpExecutor,lateFee,lateStage,productionLateStage,trialAllowsOrder,trialEntryScan} from '../../src/engine/scalpExecution.js';
 import {LIVE_LATE_MARKETS,MANAGED_ASSETS} from '../../src/engine/lateMarkets.js';
 import {CRYPTO_WICK_ASSETS} from '../../src/engine/cryptoWickTiers.js';
 import {LateMarketRunner} from '../../src/engine/lateMarketRunner.js';
@@ -1348,9 +1348,45 @@ test('live lineup expansion enforces the FX ladder stage and cushion together', 
 });
 
 
+test('Gold early ladder reuses the $50 stage and its 97-cent threshold', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [seconds, ask, expected] of [[100.001, .97, 0], [100, .969, 0], [100, .97, 1]]) {
+    const f = fixture({selectLateStage: productionLateStage, allowOrder: trialAllowsOrder,
+      entryScan: trialEntryScan});
+    const ctx = f.ctx('GOLD');
+    ctx.s.marketCloseTs = now + seconds * 1000;
+    ctx.s.yesAsk = ask;
+    ctx.s.yesBid = ask - .01;
+    f.proxy.snapshot = () => {
+      f.proxy.history.GOLD = Array.from({length: 401}, (_, i) => ({
+        sourceAt: now - (400 - i) * 200, price: 2010,
+      }));
+      return {status: 'FRESH_PROXY', sourceAt: now, price: 2010};
+    };
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, expected, JSON.stringify(f.logs));
+    if (expected) {
+      const entry = f.logs.find(event => event.event === 'ENTRY_CONFIRMED');
+      assert.equal(entry.stage, 'under_60');
+      assert.equal(entry.sim, false);
+      assert.ok(entry.totalCost <= 50);
+      now += 41_000;
+      f.advance();
+      await f.executor.tick(ctx);
+      assert.equal(f.requests.length, 1);
+    }
+  }
+});
+
 test('live entry scan uses the approved pre-book timing and stages', () => {
   assert.deepEqual(trialEntryScan('GOLD', 121), {wick:false,ladder:false,falling:false});
   assert.deepEqual(trialEntryScan('GOLD', 120), {wick:true,ladder:false,falling:false});
+  assert.equal(trialEntryScan('GOLD', 100.001).ladder, false);
+  assert.equal(trialEntryScan('GOLD', 100).ladder, true);
+  assert.equal(trialEntryScan('BTC', 100.001).ladder, false);
+  assert.equal(trialEntryScan('BTC', 100).ladder, true);
+  assert.equal(trialEntryScan('SILVER', 90).ladder, false);
   assert.deepEqual(trialEntryScan('GOLD', 59), {wick:true,ladder:true,falling:false});
   assert.equal(trialEntryScan('EURUSD', 50).ladder, false);
   assert.equal(trialEntryScan('EURUSD', 44).ladder, true);
