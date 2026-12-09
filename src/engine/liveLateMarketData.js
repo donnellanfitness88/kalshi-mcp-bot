@@ -83,20 +83,20 @@ export class LiveLateMarketData {
       this.fallingPaths.set(asset,track);
     }
     track.signal=null;
-    const sides=['yes','no'].filter(side=>book[side]?.price===0.90 && book[side].size>0);
+    const sides=['yes','no'].filter(side=>book[side]?.price>=0.90 && book[side].price<1 && book[side].size>0);
     if (sides.length===1 && validTarget(market)) {
       const [side]=sides;
       const previous=track.previous[side];
       const series=this.series[asset];
-      if (previous?.price>0.90 && at-previous.at<=60000 && series?.fee_type==='quadratic' &&
+      if (previous?.price<0.90 && at-previous.at<=60000 && series?.fee_type==='quadratic' &&
           estimateMetalEntry({book,side,stage:{minPrice:0.90,budget:FALLING_NINETY_BUDGET},
             feeMultiplier:Number(series.fee_multiplier)})) {
-        track.signal={ticker:market.ticker,side,at,target:Number(market.floor_strike),direction:'falling'};
+        track.signal={ticker:market.ticker,side,at,target:Number(market.floor_strike),direction:'rising'};
       }
     }
     for (const side of ['yes','no']) {
       const price=book[side]?.price;
-      if (Number.isFinite(price) && price!==0.90) track.previous[side]={price,at};
+      if (Number.isFinite(price)) track.previous[side]={price,at};
     }
   }
 

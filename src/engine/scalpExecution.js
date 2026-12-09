@@ -52,6 +52,7 @@ const copperEntryWindowSeconds = 135;
 const wtiFallingNinetyEntryWindowSeconds = 180;
 const usdCadEntryWindowSeconds = 120;
 const wickStage = Object.freeze({id:'wick_5s',minPrice:0.90});
+// Keep the existing stage ID so deployed journals retain their order history.
 const fallingNinetyStage = Object.freeze({id:'falling_90_cushion_trend',budget:FALLING_NINETY_BUDGET});
 const wtiWickEntryWindowSeconds = 120;
 const eurUsdWickEntryWindowSeconds = 105;
@@ -67,6 +68,8 @@ const trialWickRules = Object.freeze({
 const trialLadderMarkets = Object.freeze(['BTC', 'GOLD', 'SILVER']);
 const earlyLadderSeconds = Object.freeze({BTC: 100, GOLD: 100});
 const trialFxLadderStages = Object.freeze({EURUSD: ['under_45'], USDJPY: ['under_60', 'under_45']});
+
+const liveNinetyEntryMarkets = Object.freeze(['WTI', 'COPPER', 'USDCAD']);
 
 function trialAllowsLadderStage(asset, stageId) {
   return (trialFxLadderStages[asset]?.includes(stageId) ?? false) ||
@@ -89,6 +92,7 @@ export function trialAllowsOrder(order) {
     return rule.maxSeconds === undefined ||
       (order.entrySecondsRemaining > 0 && order.entrySecondsRemaining <= rule.maxSeconds);
   }
+  if (order.stageId === fallingNinetyStage.id) return liveNinetyEntryMarkets.includes(order.asset);
   return trialAllowsLadderStage(order.asset, order.stageId);
 }
 const wickAsset = asset => asset==='BTC' || isPythLateMarket(asset) || isCryptoWick(asset);
@@ -101,7 +105,7 @@ export function trialEntryScan(asset, seconds, ledger) {
     ? pilotWickEnabled() && seconds > PILOT_WICK_CUTOFF_SECONDS
     : seconds > 0) && (wickMaxSeconds === 180 ? seconds < 180 : seconds <= wickMaxSeconds);
   const ladder = trialAllowsLadderStage(asset, productionLateStage(seconds, asset, ledger)?.id);
-  return { wick, ladder, falling: trialAllowsLadderStage(asset, fallingNinetyStage.id) };
+  return { wick, ladder, falling: liveNinetyEntryMarkets.includes(asset) };
 }
 const wickBudgetFor = asset => {
   if (isPilotWick(asset)) return PILOT_WICK_BUDGET;
@@ -664,7 +668,7 @@ export function createScalpExecutor(deps = {}) {
       }
       const cost = fill.count * fill.price + fill.fees;
       const ledger = lateStages[p.body.ticker];
-      const maximumCost=p.stageId===fallingNinetyStage.id?fallingNinetyStage.budget:totalBudget(p.asset);
+      const maximumCost=p.stageId===fallingNinetyStage.id?p.stageBudget:totalBudget(p.asset);
       if (p.stageId && (!ledger || cost > p.stageBudget + 1e-9 ||
           ledger.spent + cost > maximumCost + 1e-9)) {
         throw new Error('Late fill exceeds reserved budget; reconciliation required');
@@ -693,7 +697,7 @@ export function createScalpExecutor(deps = {}) {
       if (paperReversal) next.paperReversal = paperReversal;
       const stageRecord = ledger?.records?.[p.stageId];
       const stageLimit = p.ladderCap ?? stageRecord?.ladderCap ?? (p.stageId === wickStage.id
-        ? wickBudgetFor(p.asset) : p.stageId===fallingNinetyStage.id ? fallingNinetyStage.budget
+        ? wickBudgetFor(p.asset) : p.stageId===fallingNinetyStage.id ? p.stageBudget
           : lateStagesFor(p.asset).find(stage => stage.id === p.stageId)?.budget);
       const fillCushion = p.shrinkingGuard?.currentCushion;
       const recordCushion = usesLadderCushionCap(p.asset) && p.stageId !== wickStage.id &&
@@ -1251,7 +1255,7 @@ export function createScalpExecutor(deps = {}) {
         process.env.SCALP_ENABLED!=='true' || !s.farmArmed || simulated() ||
         shared.disabledAssets.includes(asset) || !ctx.refreshQuote) return;
     const signal=ctx.getFallingNinetySignal?.();
-    if (signal?.direction!=='falling' || !['yes','no'].includes(signal.side)) return;
+    if (signal?.direction!=='rising' || !['yes','no'].includes(signal.side)) return;
     const {side,ticker,target}=signal;
     const direction=side==='yes'?'UP':'DOWN';
     const eligible=()=>{
@@ -1291,7 +1295,7 @@ export function createScalpExecutor(deps = {}) {
     await ctx.refreshQuote('FINAL');
     const quote=s.lateBook?.[side], checked=reference(), bookAge=Date.now()-s.lastQuoteMessageTs;
     if (!eligible() || !checked || !Number.isFinite(bookAge) || bookAge<0 || bookAge>2000 ||
-        quote?.price!==.90 || !Number.isFinite(quote.size)) return;
+        !(quote?.price >= .90 && quote.price < 1) || !Number.isFinite(quote.size)) return;
     const budget=fallingNinetyStage.budget, feeMultiplier=s.lateFeeMultiplier;
     const count=Math.min(Math.floor(quote.size),lateStageSize(quote.price,balance,budget,feeMultiplier));
     if (!Number.isSafeInteger(count) || count<1 || count*(1-quote.price)<=lateFee(count,quote.price,feeMultiplier)) return;
@@ -1303,7 +1307,7 @@ export function createScalpExecutor(deps = {}) {
     const paperReversal = observeReversal(ctx,side,quote.price,target,null,checked);
     await submit({kind:'entry',asset,mode:'LATE_SETTLEMENT',side,direction,body,sim:false,paperReversal,
       stageId:fallingNinetyStage.id,stageBudget:budget,proximity:distance,
-      fallingNinety:{signalAt:signal.at,displayedSize:quote.size,cushion:checked.estimatedCushion,
+      fallingNinety:{trigger:signal.direction,signalAt:signal.at,displayedSize:quote.size,cushion:checked.estimatedCushion,
         cushionChange15:checked.movement[15].cushionChange,cushionChange60:checked.movement[60].cushionChange},
       entrySecondsRemaining:remainingSeconds(s),startedAt:Date.now()});
   }

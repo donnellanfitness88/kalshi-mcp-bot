@@ -631,7 +631,7 @@ test('live order book aborts at its freshness deadline and records why',async()=
   assert.equal(logs[0].limitMs,2000);
 });
 
-test('falling 90-cent live entries use the 300 budget, recheck reference and do not stack',async()=>{
+test('rising 90-cent live entries use the $1 fee-inclusive budget, recheck reference and do not stack',async()=>{
   const setup=(asset='WTI',options={})=>{
     const f=fixture(options),s=f.shared[asset];
     s.marketCloseTs=Date.now()+170000;
@@ -643,17 +643,17 @@ test('falling 90-cent live entries use the 300 budget, recheck reference and do 
       return {order_id:'n90',fill_count:options.zeroFill?'0.00':body.count,remaining_count:'0.00',
         average_fill_price:body.price,average_fee_paid:'0.0063'};
     };
-    const signal={ticker:s.ticker,at:Date.now(),side:'yes',target:2000,direction:'falling'};
+    const signal={ticker:s.ticker,at:Date.now(),side:'yes',target:2000,direction:'rising'};
     return {f,s,ctx:{...f.ctx(asset),getFallingNinetySignal:()=>signal}};
   };
   const a=setup('WTI',{liveWick:true});
   await a.f.executor.tick(a.ctx);
   assert.equal(a.f.requests.length,1,JSON.stringify(a.f.logs));
-  assert.equal(a.f.requests[0].count,'331.00');
+  assert.equal(a.f.requests[0].count,'1.00');
   assert.equal(a.f.requests[0].time_in_force,'immediate_or_cancel');
   assert.equal(a.f.requests[0].exchange_index,2);
   assert.equal(a.s.activeTrade.strategy,'falling_90_cushion_trend');
-  assert.ok(a.s.activeTrade.originalCost<=300);
+  assert.ok(a.s.activeTrade.originalCost<=1);
   a.s.marketCloseTs=Date.now()+90000;
   await a.f.executor.tick(a.ctx);
   assert.equal(a.f.requests.length,1);
@@ -674,9 +674,14 @@ test('falling 90-cent live entries use the 300 budget, recheck reference and do 
   await wtiWithWick.f.executor.tick(wtiWithWick.ctx);
   assert.equal(wtiWithWick.f.requests.length,0);
   const wrongPrice=setup('USDCAD');
-  wrongPrice.s.yesAsk=.901;
+  wrongPrice.s.marketCloseTs=Date.now()+100000;
+  wrongPrice.s.yesAsk=.899;
   await wrongPrice.f.executor.tick(wrongPrice.ctx);
   assert.equal(wrongPrice.f.requests.length,0);
+  wrongPrice.s.yesAsk=.94;
+  await wrongPrice.f.executor.tick(wrongPrice.ctx);
+  assert.equal(wrongPrice.f.requests[0].price,'0.9400');
+  assert.equal(wrongPrice.f.requests[0].count,'1.00');
 });
 
 test('copper wick respects its entry cutoff and the 60-second projected crossing cushion', async testContext => {
@@ -746,12 +751,12 @@ test('USD/CAD wick entries open at exactly two minutes', async testContext => {
   assert.equal(f.requests.length, 1, JSON.stringify(f.logs));
 });
 
-test('falling 90-cent entries respect the WTI, Copper and USD/CAD cutoffs',async testContext=>{
+test('rising 90-cent entries respect the WTI, Copper and USD/CAD cutoffs',async testContext=>{
   const now=Date.now();
   testContext.mock.method(Date,'now',()=>now);
   for(const [asset, windowMs] of [['WTI', 180_000], ['COPPER', 135_000], ['USDCAD', 120_000]]){
     const f=fixture(),ctx=f.ctx(asset);
-    const signal={ticker:ctx.s.ticker,at:now,side:'yes',target:2000,direction:'falling'};
+    const signal={ticker:ctx.s.ticker,at:now,side:'yes',target:2000,direction:'rising'};
     ctx.getFallingNinetySignal=()=>signal;
     f.proxy.snapshot=()=>({status:'FRESH_PROXY',estimatedCushion:.06,
       movement:{15:{cushionChange:.001},60:{cushionChange:.001}}});
@@ -913,14 +918,14 @@ test('Pyth live ladder and wick accept a 2.5s history gap and reject a wider gap
   } finally { Date.now=clock; }
 });
 
-test('live-only falling 90 signal comes from live scan books with batch or single reads',async()=>{
+test('live-only rising 90 signal comes from live scan books with batch or single reads',async()=>{
   const {LiveLateMarketData}=await import('../../src/engine/liveLateMarketData.js');
   const previous=process.env.LATE_MARKETS_BATCH_BOOKS_ENABLED;
   try {
     for(const batching of [true,false]) {
       process.env.LATE_MARKETS_BATCH_BOOKS_ENABLED=String(batching);
       const f=fixture(), reads=[], signals=[];
-      let now=Date.now(), price=.92;
+      let now=Date.now(), price=.89;
       const data=new LiveLateMarketData({
         now:()=>now,
         log:()=>{},
@@ -946,18 +951,18 @@ test('live-only falling 90 signal comes from live scan books with batch or singl
         executor:{tick:async ctx=>signals.push(ctx.getFallingNinetySignal())}});
       await runner.tick();
       assert.deepEqual(signals,[null,null]);
-      now+=5000;price=.90;
+      now+=5000;price=.94;
       await runner.tick();
       assert.deepEqual(signals.slice(2).map(s=>[s.ticker,s.side,s.target,s.direction]),[
-        [f.shared.WTI.ticker,'yes',2000,'falling'],
-        [f.shared.COPPER.ticker,'yes',2000,'falling'],
+        [f.shared.WTI.ticker,'yes',2000,'rising'],
+        [f.shared.COPPER.ticker,'yes',2000,'rising'],
       ]);
       assert.equal(reads.length,batching?2:4);
       assert.ok(reads.every(route=>batching?route.startsWith('/markets/orderbooks?'):route.endsWith('/orderbook?depth=1')));
-      now+=5000;price=.89;
+      now+=5000;price=.90;
       await runner.tick();
       assert.deepEqual(signals.slice(4),[null,null]);
-      now+=5000;price=.90;
+      now+=5000;price=.91;
       await runner.tick();
       assert.deepEqual(signals.slice(6),[null,null]);
     }
@@ -986,7 +991,7 @@ test('live-only metadata rolls at expiry and drops signals from the previous tic
   });
   await data.refreshAsset('WTI');
   assert.equal(data.current.WTI.floor_strike,2000);
-  data.sampleFallingBook('WTI',data.current.WTI,{yes:{price:.92,size:500}},now);
+  data.sampleFallingBook('WTI',data.current.WTI,{yes:{price:.89,size:500}},now);
   now+=5000;
   data.sampleFallingBook('WTI',data.current.WTI,{yes:{price:.90,size:500}},now-2001);
   assert.equal(data.getFallingNinetySignal('WTI'),null);
@@ -1233,7 +1238,9 @@ test('live lineup expansion permits only the approved stages and wick rules', ()
         (asset === 'USDJPY' && ['under_60', 'under_45'].includes(stageId));
       assert.equal(trialAllowsOrder({...base, asset, stageId}), allowed);
     }
-    for (const stageId of [undefined, 'falling_90_cushion_trend', 'unknown']) {
+    assert.equal(trialAllowsOrder({...base, asset, stageId:'falling_90_cushion_trend'}),
+      ['WTI', 'COPPER', 'USDCAD'].includes(asset));
+    for (const stageId of [undefined, 'unknown']) {
       assert.equal(trialAllowsOrder({...base, asset, stageId}), false);
     }
   }
@@ -1399,7 +1406,7 @@ test('live entry scan uses the approved pre-book timing and stages', () => {
   assert.equal(trialEntryScan('WTI', 30).wick, false);
   assert.equal(trialEntryScan('COPPER', 135).wick, true);
   assert.equal(trialEntryScan('SOL', 80).wick, false);
-  assert.deepEqual(trialEntryScan('USDCAD', 120), {wick:true,ladder:false,falling:false});
+  assert.deepEqual(trialEntryScan('USDCAD', 120), {wick:true,ladder:false,falling:true});
   assert.equal(trialEntryScan('USDCAD', 121).wick, false);
   assert.equal(trialEntryScan('USDCAD', 30).wick, false);
 });
@@ -1509,16 +1516,16 @@ test('November loss guards restore the longer BTC wick hold only outside two min
   }
 });
 
-test('November loss guards require half a cent for Copper Falling-90 and keep it off the live allowlist', async t => {
+test('November loss guards require half a cent for the live Copper 90-cent entry', async t => {
   const now = Date.now();
   t.mock.method(Date, 'now', () => now);
   for (const [cushion, allowOrder, expected] of [
-    [.003,undefined,0], [.005,undefined,1], [.006,trialAllowsOrder,0],
+    [.003,trialAllowsOrder,0], [.005,trialAllowsOrder,1], [.006,trialAllowsOrder,1],
   ]) {
     const f=fixture({allowOrder,entryScan:allowOrder ? trialEntryScan : undefined});
     const ctx=f.ctx('COPPER');
     ctx.s.marketCloseTs=now+100000;
-    const signal={ticker:ctx.s.ticker,at:now,side:'yes',target:2000,direction:'falling'};
+    const signal={ticker:ctx.s.ticker,at:now,side:'yes',target:2000,direction:'rising'};
     ctx.getFallingNinetySignal=()=>signal;
     f.proxy.snapshot=()=>({status:'FRESH_PROXY',estimatedCushion:cushion,
       movement:{15:{cushionChange:0},60:{cushionChange:0}}});

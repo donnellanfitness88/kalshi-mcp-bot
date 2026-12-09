@@ -177,7 +177,7 @@ export class LateMarketRunner {
       capPerMarket:1082,totalCapIncludingBTC:5410,largeBTC:'OBSERVATION_ONLY',
       pilotWick:{enabled:fourMarketsEnabled() && pilotWickEnabled(),budgetPerMarket:PILOT_WICK_BUDGET,
         cutoffSeconds:PILOT_WICK_CUTOFF_SECONDS},
-      fallingNinety:{enabled:fourMarketsEnabled() && fallingNinetyEnabled(),budgetPerMarket:FALLING_NINETY_BUDGET},
+      fallingNinety:{trigger:'rising',enabled:fourMarketsEnabled() && fallingNinetyEnabled(),budgetPerMarket:FALLING_NINETY_BUDGET},
       reference:'PYTH_SPOT_PROXY_NOT_SETTLEMENT',fixedMinimum:null,
       rapidDropFraction:.30,recoverySeconds:2});
     void this.tick();this.timer=setInterval(()=>void this.tick(),5000);this.timer.unref?.();return this;
