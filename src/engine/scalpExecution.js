@@ -357,7 +357,8 @@ export function createScalpExecutor(deps = {}) {
     return buffer === undefined ? check : lateEntryCrossingGuard(check, asset, distance.side, distance.target,
       s.marketCloseTs, now, history ?? getReferenceHistory(asset), buffer);
   }
-  function shrinkingCheck(ctx, distance, stage, wick = false) {
+  function shrinkingCheck(ctx, distance, stage, wick = false, shadow = false) {
+    const recoverySeconds = shadow ? 30 : 60;
     const stageBudget = stage.budget;
     const key = wick ? 'wick:'+ctx.asset+':'+distance.side : ctx.asset;
     const requireLongRecovery=wick || stageBudget>=25;
@@ -375,13 +376,13 @@ export function createScalpExecutor(deps = {}) {
       asset:ctx.asset,ticker:ctx.s.ticker,side:distance.side,target:distance.target,
       proxy:ctx.proxy?.snapshot(ctx.asset,distance.target,distance.side),
       history:ctx.proxy?.history?.[ctx.asset],previous:shrinkingGuards[key],
-      secondsRemaining:remainingSeconds(ctx.s),requireLongRecovery,...extraOptions,
+      secondsRemaining:remainingSeconds(ctx.s),requireLongRecovery,recoverySeconds,...extraOptions,
       projectedLookbackSeconds:wick && ctx.asset==='WTI' ? 20 : undefined,maxHistoryGapMs,onHistoryFailure,at:Date.now()
     }) : evaluateShrinkingCushion({ history:referenceRows,
       asset:ctx.asset,ticker:ctx.s.ticker,side:distance.side,target:distance.target,
       minimumDistance:distance.minimumDistance, rapidDropMinimum:ctx.asset === 'BTC' && !wick ? 50 : distance.minimumDistance,
       secondsRemaining:remainingSeconds(ctx.s),
-      previous:shrinkingGuards[key],requireLongRecovery,...extraOptions,onHistoryFailure,now:Date.now() });
+      previous:shrinkingGuards[key],requireLongRecovery,recoverySeconds,...extraOptions,onHistoryFailure,now:Date.now() });
     if (wick && ctx.asset === 'COPPER' && check.guardState) {
       const prior = shrinkingGuards[key];
       const guard = check.guardState;
@@ -395,7 +396,7 @@ export function createScalpExecutor(deps = {}) {
         check = {...check, guardState: {...guard, projectedCrossingAt}};
       }
     }
-    if (check.guardState && JSON.stringify(check.guardState)!==JSON.stringify(shrinkingGuards[key])) {
+    if (!shadow && check.guardState && JSON.stringify(check.guardState)!==JSON.stringify(shrinkingGuards[key])) {
       const next={...shrinkingGuards,[key]:check.guardState};
       save({...snapshot(),shrinkingGuards:next}); // Persist a latch before any late purchase can proceed.
       shrinkingGuards=next;
@@ -1126,6 +1127,19 @@ export function createScalpExecutor(deps = {}) {
         target: distance.target, close: s.marketCloseTs, now, guards: shrinkingGuards});
       return crossingCheck(ctx, distance, tier, now, history);
     };
+    function observeRecovery(check, live, stage, price, phase) {
+      if (cryptoWick || !check || live?.reason !== 'SHRINK_LONG_TREND_RECOVERY' ||
+          ['AUDUSD', 'EURUSD'].includes(asset)) return;
+      const trial = shrinkingCheck(ctx, check, stage, wick, true);
+      const size = wick ? wickBook?.[check.side]?.size :
+        check.side === 'yes' ? s.yesAskSize : s.noAskSize;
+      log({event: 'RECOVERY_30S_SHADOW', asset, ticker, side:check.side,
+        stage:stage.id, phase, liveReason:live.reason, shadowAllowed:trial?.allowed === true,
+        shadowReason:trial?.reason, liveRecovery:live.longRecovery,
+        shadowRecovery:trial?.longRecovery, price, quotedSize:size,
+        feeMultiplier:hasIndependentRisk(asset) ? s.lateFeeMultiplier : 1,
+        secondsRemaining:remainingSeconds(s), observedAt:Date.now()});
+    }
     let initialTier;
     if (mode === 'LATE_SETTLEMENT') {
       const check = await proximity(ctx, signal);
@@ -1137,7 +1151,10 @@ export function createScalpExecutor(deps = {}) {
         return;
       }
       const shrink = cryptoWick ? initialTier : shrinkingCheck(ctx,check,signal.stage,wick);
-      if (shrink && !shrink.allowed) { entryBlocked(asset,shrink.reason,{shrinkingGuard:shrink}); return; }
+      if (shrink && !shrink.allowed) {
+        observeRecovery(check, shrink, signal.stage, priceFor(signal.direction), 'INITIAL');
+        entryBlocked(asset,shrink.reason,{shrinkingGuard:shrink}); return;
+      }
     }
     lastAttempt = Date.now();
     if (!sim && !(mode === 'LATE_SETTLEMENT' ? await accountMatches(asset, held, sim) : await accountFlat())) { entryBlocked(asset, 'CRYPTO_ACCOUNT_MISMATCH'); return; }
@@ -1213,6 +1230,7 @@ export function createScalpExecutor(deps = {}) {
       count = lateStageSize(price, balance, stageBudget, feeMultiplier);
     }
     if (shrinkCheck && !shrinkCheck.allowed) {
+      observeRecovery(distanceCheck, shrinkCheck, fresh.stage, priceFor(fresh.direction), 'FINAL');
       entryBlocked(asset,shrinkCheck.reason,{shrinkingGuard:shrinkCheck}); return;
     }
     if (shrinkCheck?.usdJpyDownWickBudget != null) {

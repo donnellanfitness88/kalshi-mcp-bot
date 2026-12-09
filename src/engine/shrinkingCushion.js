@@ -3,7 +3,7 @@ const TRIGGER_LOOKBACK_SECONDS = 10;
 
 // Add-on protection only. These measurements are trend checks, not forecasts.
 export function evaluateShrinkingCushion({ history, asset, ticker, side, target,
-  minimumDistance, rapidDropMinimum = minimumDistance, secondsRemaining, previous = null, requireLongRecovery = false, stabilizationSeconds = STABILIZATION_SECONDS, requireStableAlways = false, requireLongAlways = false, observationOnlyNoMinimum = false, paperRecoveryPullback = null, onHistoryFailure = null, projectedLookbackSeconds = TRIGGER_LOOKBACK_SECONDS, maxHistoryGapMs = 1500, now = Date.now() }) {
+  minimumDistance, rapidDropMinimum = minimumDistance, secondsRemaining, previous = null, requireLongRecovery = false, recoverySeconds = 60, stabilizationSeconds = STABILIZATION_SECONDS, requireStableAlways = false, requireLongAlways = false, observationOnlyNoMinimum = false, paperRecoveryPullback = null, onHistoryFailure = null, projectedLookbackSeconds = TRIGGER_LOOKBACK_SECONDS, maxHistoryGapMs = 1500, now = Date.now() }) {
   const prior = previous?.ticker === ticker && previous.side === side ? previous : null;
   const reject = reason => ({ allowed: false, reason, guardState: prior });
   if (!['yes','no'].includes(side) || !Number.isFinite(target) || target <= 0 ||
@@ -91,14 +91,18 @@ export function evaluateShrinkingCushion({ history, asset, ticker, side, target,
   const recoveryWarning=Boolean(trigger || prior?.blocked || requireStableAlways);
   let longRecovery=null;
   if(requireLongRecovery && (recoveryWarning || requireLongAlways)) {
-    const first=at(last.sourceTs-60000);
+    const first=at(last.sourceTs-recoverySeconds*1000);
     const available=Boolean(first && complete(first.sourceTs,last.sourceTs));
-    if (!available) diagnoseLookback(60000);
+    if (!available) diagnoseLookback(recoverySeconds*1000);
     const change15=current.currentCushion-current.initialCushion;
-    const change60=available?current.currentCushion-cushion(first):null;
-    longRecovery={lookbackSeconds:[15,60],historyAvailable:available,
+    const change=available?current.currentCushion-cushion(first):null;
+    const base = recoverySeconds === 60 ? first : at(last.sourceTs-60000);
+    const change60 = base && complete(base.sourceTs,last.sourceTs)
+      ? current.currentCushion-cushion(base) : null;
+    longRecovery={lookbackSeconds:[15,recoverySeconds],historyAvailable:available,
       cushionChange15:change15,cushionChange60:change60,
-      allowed:available && change15>=-1e-9 && change60>=-1e-9};
+      ...(recoverySeconds === 30 ? {cushionChange30:change} : {}),
+      allowed:available && change15>=-1e-9 && change>=-1e-9};
   }
   const longRecoveryBlocked=Boolean(longRecovery && !longRecovery.allowed);
   // Only the paper study enables this option. Keep hard warnings latched
