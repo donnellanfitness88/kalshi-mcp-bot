@@ -6,7 +6,7 @@ import { contractQuantity, quantityUnits, addQuantity, subtractQuantity } from '
 import crypto from 'node:crypto';
 import { MANAGED_ASSETS, isPythLateMarket, fourMarketsEnabled, exchangeForAsset, LIVE_LATE_MARKETS,
   isWickOnly, isPilotWick, pilotWickEnabled, PILOT_WICK_MARKETS, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS,
-  FALLING_NINETY_BUDGET, fallingNinetyEnabled, PYTH_LIVE_MAX_HISTORY_GAP_MS } from './lateMarkets.js';
+  FALLING_NINETY_BUDGET, NINETY_ENTRY_WINDOW_SECONDS, fallingNinetyEnabled, PYTH_LIVE_MAX_HISTORY_GAP_MS } from './lateMarkets.js';
 import { wickMetrics } from '../research/btcWickStudy.js';
 import { metalBook, metalShrinkingCheck } from '../research/metalsObserver.js';
 import { startSession, startDay } from './riskManager.js';
@@ -48,9 +48,8 @@ const btcChartConfirmationMs = 5000;
 const btcChartSetupWindowMs = 90000;
 const btcChartMaxReferenceGapMs = 1500;
 const btcChartMinEntryPrice = 0.05;
-const copperEntryWindowSeconds = 135;
-const wtiFallingNinetyEntryWindowSeconds = 180;
-const usdCadEntryWindowSeconds = 120;
+const copperEntryWindowSeconds = NINETY_ENTRY_WINDOW_SECONDS.COPPER;
+const usdCadEntryWindowSeconds = NINETY_ENTRY_WINDOW_SECONDS.USDCAD;
 const wickStage = Object.freeze({id:'wick_5s',minPrice:0.90});
 // Keep the existing stage ID so deployed journals retain their order history.
 const fallingNinetyStage = Object.freeze({id:'falling_90_cushion_trend',budget:FALLING_NINETY_BUDGET});
@@ -68,8 +67,6 @@ const trialWickRules = Object.freeze({
 const trialLadderMarkets = Object.freeze(['BTC', 'GOLD', 'SILVER']);
 const earlyLadderSeconds = Object.freeze({BTC: 100, GOLD: 100});
 const trialFxLadderStages = Object.freeze({EURUSD: ['under_45'], USDJPY: ['under_60', 'under_45']});
-
-const liveNinetyEntryMarkets = Object.freeze(['WTI', 'COPPER', 'USDCAD']);
 
 function trialAllowsLadderStage(asset, stageId) {
   return (trialFxLadderStages[asset]?.includes(stageId) ?? false) ||
@@ -92,7 +89,7 @@ export function trialAllowsOrder(order) {
     return rule.maxSeconds === undefined ||
       (order.entrySecondsRemaining > 0 && order.entrySecondsRemaining <= rule.maxSeconds);
   }
-  if (order.stageId === fallingNinetyStage.id) return liveNinetyEntryMarkets.includes(order.asset);
+  if (order.stageId === fallingNinetyStage.id) return Object.hasOwn(NINETY_ENTRY_WINDOW_SECONDS, order.asset);
   return trialAllowsLadderStage(order.asset, order.stageId);
 }
 const wickAsset = asset => asset==='BTC' || isPythLateMarket(asset) || isCryptoWick(asset);
@@ -105,7 +102,7 @@ export function trialEntryScan(asset, seconds, ledger) {
     ? pilotWickEnabled() && seconds > PILOT_WICK_CUTOFF_SECONDS
     : seconds > 0) && (wickMaxSeconds === 180 ? seconds < 180 : seconds <= wickMaxSeconds);
   const ladder = trialAllowsLadderStage(asset, productionLateStage(seconds, asset, ledger)?.id);
-  return { wick, ladder, falling: liveNinetyEntryMarkets.includes(asset) };
+  return { wick, ladder, falling: Object.hasOwn(NINETY_ENTRY_WINDOW_SECONDS, asset) };
 }
 const wickBudgetFor = asset => {
   if (isPilotWick(asset)) return PILOT_WICK_BUDGET;
@@ -1251,7 +1248,7 @@ export function createScalpExecutor(deps = {}) {
   async function enterFallingNinety(ctx) {
     const {asset,s}=ctx;
     if (entryScanFor(asset, s.ticker, remainingSeconds(s))?.falling === false) return;
-    if (asset === 'BRENT' || !isPilotWick(asset) || !fourMarketsEnabled() || !fallingNinetyEnabled() ||
+    if (!Object.hasOwn(NINETY_ENTRY_WINDOW_SECONDS, asset) || !fourMarketsEnabled() || !fallingNinetyEnabled() ||
         process.env.SCALP_ENABLED!=='true' || !s.farmArmed || simulated() ||
         shared.disabledAssets.includes(asset) || !ctx.refreshQuote) return;
     const signal=ctx.getFallingNinetySignal?.();
@@ -1261,9 +1258,7 @@ export function createScalpExecutor(deps = {}) {
     const eligible=()=>{
       const now=Date.now(), age=now-signal.at, ledger=lateStages[ticker];
       const seconds = remainingSeconds(s, now);
-      const maximumSeconds = asset === 'COPPER' ? copperEntryWindowSeconds :
-        asset === 'USDCAD' ? usdCadEntryWindowSeconds :
-        asset === 'WTI' ? wtiFallingNinetyEntryWindowSeconds : 300;
+      const maximumSeconds = NINETY_ENTRY_WINDOW_SECONDS[asset];
       if (!(seconds > 0 && seconds <= maximumSeconds)) return false;
       // A fresh executable quote is required below. The observer sample only
       // supplies the recent direction of the ask.

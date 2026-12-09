@@ -1,7 +1,7 @@
 import { state } from './state.js';
 import { scalpExecutor } from './scalpExecution.js';
 import { LIVE_LATE_MARKETS, fourMarketsEnabled, isPilotWick, pilotWickEnabled,
-  FALLING_NINETY_BUDGET, fallingNinetyEnabled, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS } from './lateMarkets.js';
+  FALLING_NINETY_BUDGET, NINETY_ENTRY_WINDOW_SECONDS, NINETY_LOOKBACK_MS, fallingNinetyEnabled, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS } from './lateMarkets.js';
 import { metalBook } from '../research/metalsObserver.js';
 import { startLiveLateMarketData } from './liveLateMarketData.js';
 
@@ -36,12 +36,15 @@ export class LateMarketRunner {
     const remaining = Date.parse(market?.close_time) - at;
     if (process.env.SCALP_ENABLED !== 'true' || !fourMarketsEnabled() || !this.shared[asset]?.farmArmed ||
         this.shared.disabledAssets?.includes(asset) || !['open', 'active'].includes(market?.status) ||
-        !(remaining > 0)) return { entry: false, falling: false };
+        !(remaining > 0)) return { entry: false, falling: false, execute: false };
     const eligible = this.executor.entryScanFor?.(asset, market.ticker, remaining / 1000);
-    const falling = eligible?.falling !== false && Boolean(this.marketData.canSampleFalling?.(asset));
+    const ninetyWindowMs = NINETY_ENTRY_WINDOW_SECONDS[asset] * 1000;
+    const falling = remaining <= ninetyWindowMs + NINETY_LOOKBACK_MS &&
+      eligible?.falling !== false && Boolean(this.marketData.canSampleFalling?.(asset));
     const wickOrLadder = eligible ? eligible.wick || eligible.ladder :
       remaining < 180000 && (!isPilotWick(asset) || pilotWickEnabled());
-    return { entry: wickOrLadder || falling, falling };
+    return { entry: wickOrLadder || falling, falling,
+      execute: wickOrLadder || (falling && remaining <= ninetyWindowMs) };
   }
   async prefetchBooks(scanAt) {
     if(!batchBooksEnabled() || !fourMarketsEnabled() || process.env.SCALP_ENABLED!=='true' ||
@@ -152,7 +155,8 @@ export class LateMarketRunner {
         try {
           const scan = this.entryScan(asset, market, this.now());
           // A restored position or unresolved order still needs the executor after entry closes.
-          if (!s.activeTrade && !this.executor.hasPendingOrder?.(asset) && !scan.entry) continue;
+          const needsExecution = scan.execute || s.activeTrade || this.executor.hasPendingOrder?.(asset);
+          if (!needsExecution && !scan.falling) continue;
           if(market && s.marketCloseTs>this.now() && s.marketCloseTs-this.now()<180000)
             this.log({event:'MARKET_SCAN_TIMING',asset,ticker:s.ticker,queueWaitMs:this.now()-scanAt});
           let initial=batch;
@@ -164,6 +168,7 @@ export class LateMarketRunner {
               initial={started,books:new Map([[market.ticker,book]]),single:true};
             } catch(error) { this.log({event:'SCAN_ERROR',asset,message:error.message}); }
           }
+          if (!needsExecution) continue;
           await this.executor.tick({asset,s,balance:this.shared.balance,
             proxy:this.marketData.proxy,refreshQuote:phase=>this.refreshQuote(asset,phase),
             refreshInitialQuote:()=>this.refreshInitialQuote(asset,initial),

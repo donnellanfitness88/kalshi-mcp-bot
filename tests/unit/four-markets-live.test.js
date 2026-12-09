@@ -918,6 +918,32 @@ test('Pyth live ladder and wick accept a 2.5s history gap and reject a wider gap
   } finally { Date.now=clock; }
 });
 
+test('Rising-90 books start with the full warmup and reach the executor in the entry window', async () => {
+  const at = Date.now();
+  for (const [asset, entrySeconds] of [['WTI', 180], ['COPPER', 135], ['USDCAD', 120]]) {
+    for (const [offset, reads, ticks] of [[60_001, 0, 0], [60_000, 1, 0], [1, 1, 0], [0, 1, 1]]) {
+      const f = fixture();
+      const ticker = f.shared[asset].ticker;
+      const current = {[asset]: {ticker, status:'open',
+        close_time:new Date(at + entrySeconds * 1000 + offset).toISOString()}};
+      const scans = [], executions = [], bookReads = [];
+      const data = {current, series:{}, canSampleFalling:marketAsset=>marketAsset===asset,
+        read: async route => {
+          bookReads.push(route);
+          return {orderbook_fp:{yes_dollars:[], no_dollars:[['.11','2']]}};
+        },
+        sampleFallingBook:marketAsset=>scans.push(marketAsset)};
+      const executor = {entryScanFor:()=>({wick:false, ladder:false, falling:true}),
+        tick:async ctx=>executions.push(ctx.asset)};
+      const runner = new LateMarketRunner(data,{shared:f.shared,executor,now:()=>at,log:()=>{}});
+      await runner.tick();
+      assert.equal(bookReads.length, reads, asset);
+      assert.deepEqual(scans, reads ? [asset] : [], asset);
+      assert.deepEqual(executions, ticks ? [asset] : [], asset);
+    }
+  }
+});
+
 test('live-only rising 90 signal comes from live scan books with batch or single reads',async()=>{
   const {LiveLateMarketData}=await import('../../src/engine/liveLateMarketData.js');
   const previous=process.env.LATE_MARKETS_BATCH_BOOKS_ENABLED;
@@ -944,7 +970,7 @@ test('live-only rising 90 signal comes from live scan books with batch or single
         data.nextDiscovery[asset]=now+60000;
         if(!['WTI','COPPER'].includes(asset)) continue;
         data.current[asset]={ticker:f.shared[asset].ticker,status:'open',floor_strike:2000,
-          close_time:new Date(now+250000).toISOString()};
+          close_time:new Date(now+130000).toISOString()};
         data.series[asset]={fee_type:'quadratic',fee_multiplier:1};
       }
       const runner=new LateMarketRunner(data,{shared:f.shared,now:()=>now,log:()=>{},

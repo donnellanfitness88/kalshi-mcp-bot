@@ -1,7 +1,7 @@
 import { benchmarkFeed } from '../prices/cfBenchmarks.js';
 import { activeMetalMarket, estimateMetalEntry, publicMetalRead, startFxPaperObserver } from '../research/metalsObserver.js';
 import { MetalsProxy } from '../research/metalsProxy.js';
-import { FALLING_NINETY_BUDGET, LIVE_LATE_MARKETS, fallingNinetyEnabled, isPilotWick } from './lateMarkets.js';
+import { FALLING_NINETY_BUDGET, NINETY_LOOKBACK_MS, LIVE_LATE_MARKETS, fallingNinetyEnabled, isPilotWick } from './lateMarkets.js';
 
 const validTarget = market => {
   const value=market?.floor_strike;
@@ -88,7 +88,7 @@ export class LiveLateMarketData {
       const [side]=sides;
       const previous=track.previous[side];
       const series=this.series[asset];
-      if (previous?.price<0.90 && at-previous.at<=60000 && series?.fee_type==='quadratic' &&
+      if (previous?.price<0.90 && at-previous.at<=NINETY_LOOKBACK_MS && series?.fee_type==='quadratic' &&
           estimateMetalEntry({book,side,stage:{minPrice:0.90,budget:FALLING_NINETY_BUDGET},
             feeMultiplier:Number(series.fee_multiplier)})) {
         track.signal={ticker:market.ticker,side,at,target:Number(market.floor_strike),direction:'rising'};

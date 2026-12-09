@@ -6,6 +6,8 @@ export const PILOT_WICK_MARKETS = Object.freeze({
   USDCAD: {series:'KXUSDCAD15M', exchangeIndex:0, minimumCushion:0.00015, repeatedCrossingCushion:0.00030}
 });
 export const FALLING_NINETY_BUDGET = 1;
+export const NINETY_LOOKBACK_MS = 60_000;
+export const NINETY_ENTRY_WINDOW_SECONDS = Object.freeze({WTI: 180, COPPER: 135, USDCAD: 120});
 export const fallingNinetyEnabled = () => process.env.PILOT_FALLING_NINETY_LIVE_ENABLED !== 'false';
 
 export const PYTH_LIVE_MAX_HISTORY_GAP_MS = 2500;
