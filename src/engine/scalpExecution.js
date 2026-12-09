@@ -357,7 +357,7 @@ export function createScalpExecutor(deps = {}) {
     return buffer === undefined ? check : lateEntryCrossingGuard(check, asset, distance.side, distance.target,
       s.marketCloseTs, now, history ?? getReferenceHistory(asset), buffer);
   }
-  function shrinkingCheck(ctx, distance, stage, wick = false, shadow = false) {
+  function shrinkingCheck(ctx, distance, stage, wick = false, shadow = false, readOnly = false) {
     const recoverySeconds = shadow ? 30 : 60;
     const stageBudget = stage.budget;
     const key = wick ? 'wick:'+ctx.asset+':'+distance.side : ctx.asset;
@@ -396,7 +396,7 @@ export function createScalpExecutor(deps = {}) {
         check = {...check, guardState: {...guard, projectedCrossingAt}};
       }
     }
-    if (!shadow && check.guardState && JSON.stringify(check.guardState)!==JSON.stringify(shrinkingGuards[key])) {
+    if (!shadow && !readOnly && check.guardState && JSON.stringify(check.guardState)!==JSON.stringify(shrinkingGuards[key])) {
       const next={...shrinkingGuards,[key]:check.guardState};
       save({...snapshot(),shrinkingGuards:next}); // Persist a latch before any late purchase can proceed.
       shrinkingGuards=next;
@@ -1027,6 +1027,44 @@ export function createScalpExecutor(deps = {}) {
     }
     return phase;
   }
+  const shadowLadderMarkets = new Set(['COPPER', 'WTI', 'USDCAD', 'AUDUSD']);
+  const observedLadderQuotes = new Map();
+  async function observeLadder(ctx, wick, book, bookAt) {
+    const {asset, s} = ctx;
+    const existing = asset === 'BTC' || asset === 'GOLD';
+    if (wick ? !shadowLadderMarkets.has(asset) : !existing) return;
+    const seconds = remainingSeconds(s), ticker = s.ticker;
+    const ledger = lateStages[ticker], holding = s.activeTrade;
+    const tier = seconds < 45 ? 'under_45' : 'under_60';
+    if (!(seconds > 0 && seconds <= 100) || !ticker || ledger?.closed ||
+        (holding && holding.ticker !== ticker) ||
+        (existing && (tier !== 'under_60' || ledger?.records?.under_60?.spent > 0))) return;
+    const now = Date.now();
+    if (!(now - bookAt >= 0 && now - bookAt <= 2000)) return;
+    const heldSide = holding?.side ?? ledger?.side;
+    const floors = existing ? [.96, .95] : [tier === 'under_45' ? .98 : .97];
+    for (const side of heldSide ? [heldSide] : ['yes', 'no']) {
+      const direction = side === 'yes' ? 'UP' : 'DOWN';
+      const price = wick ? book?.[side]?.price : executablePrice(s, direction, asset);
+      const size = wick ? book?.[side]?.size : side === 'yes' ? s.yesAskSize : s.noAskSize;
+      if (!(price >= floors.at(-1) - 1e-9 && price < (existing ? .97 - 1e-9 : 1))) continue;
+      if (asset !== 'BTC' && !(size >= 1)) continue;
+      const key = asset + ':' + side;
+      if (observedLadderQuotes.get(key) === ticker + ':' + bookAt) continue;
+      observedLadderQuotes.set(key, ticker + ':' + bookAt);
+      const stage = {id:tier, budget:50};
+      const distance = await proximity(ctx, {direction, stage});
+      const guard = distance.allowed ? shrinkingCheck(ctx, distance, stage, wick, false, true) : distance;
+      if (s.ticker !== ticker || Date.now() - bookAt > 2000) continue;
+      log({event:'LADDER_SHADOW', asset, ticker, side, tier,
+        eligibleFloors:floors.filter(floor => price >= floor - 1e-9),
+        guardsPassed:guard?.allowed === true, reason:guard?.reason,
+        price, quotedSize:Number.isFinite(size) && size > 0 ? size : null,
+        secondsRemaining:remainingSeconds(s), budget:stage.budget,
+        feeMultiplier:asset === 'BTC' ? 1 : s.lateFeeMultiplier,
+        liveContracts:holding?.count ?? 0});
+    }
+  }
   async function enter(ctx, wick = false) {
     const { asset, s } = ctx;
     if (asset === 'BRENT' && process.env.BRENT_WICK_LIVE_ENABLED === 'false') return;
@@ -1060,7 +1098,8 @@ export function createScalpExecutor(deps = {}) {
       return seconds < 180;
     };
     if (wick && (!wickAsset(asset) || !wickWindowOpen() || !originalTicker ||
-        lateStages[originalTicker]?.attempted.includes(wickStage.id))) return;
+        (lateStages[originalTicker]?.attempted.includes(wickStage.id) &&
+          !(deps.ladderShadow && shadowLadderMarkets.has(asset))))) return;
     if (pythLate) {
       if (!fourMarketsEnabled() || !ctx.refreshQuote || !ctx.proxy ||
           remainingSeconds(s)<=0 || remainingSeconds(s)>=180) return;
@@ -1112,6 +1151,13 @@ export function createScalpExecutor(deps = {}) {
       checkRiskGuards(s, ctx.balance, false, { skipLossCooldown: mode === 'SCALP' });
     if (risk.blocked) { entryBlocked(asset, risk.reason); return; }
     if (wick) await readWickBook(true);
+    if (deps.ladderShadow) {
+      try {
+        await observeLadder(ctx, wick, wickBook, wick ? bookAt : s.lastQuoteMessageTs);
+      } catch (error) {
+        log({event:'LADDER_SHADOW_ERROR', asset, ticker, message:error.message});
+      }
+    }
     const signal = readSignal();
     if (!signal.shouldEnter) return;
     const initialPrice = pythLate ? priceFor(signal.direction) : null;
@@ -1745,7 +1791,7 @@ export function createScalpExecutor(deps = {}) {
     entryScanFor, hasPendingOrder: asset => pending?.asset === asset };
 }
 export const scalpExecutor = createScalpExecutor({
-  selectLateStage: productionLateStage, liveWick: true, getBtcMinuteRange, allowOrder: trialAllowsOrder, entryScan: trialEntryScan,
+  selectLateStage: productionLateStage, liveWick: true, ladderShadow: true, getBtcMinuteRange, allowOrder: trialAllowsOrder, entryScan: trialEntryScan,
 });
 export function restoreScalpExecution() {
   scalpExecutor.restore(loadJournal());

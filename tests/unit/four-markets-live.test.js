@@ -1598,3 +1598,19 @@ test('AUD wick applies either approach trigger and sizes the qualified order wit
     }
   }
 });
+
+test('Gold lower ladder floor is observed without submitting a live order', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const f = fixture({ladderShadow:true, selectLateStage:productionLateStage,
+    entryScan:trialEntryScan, allowOrder:trialAllowsOrder});
+  const ctx = f.ctx('GOLD');
+  ctx.s.marketCloseTs = now + 85000;
+  ctx.s.yesAsk = .96;
+  ctx.s.yesBid = .95;
+  await f.executor.tick(ctx);
+  const observed = f.logs.find(row => row.event === 'LADDER_SHADOW');
+  assert.deepEqual(observed?.eligibleFloors, [.96, .95]);
+  assert.equal(observed?.quotedSize, 1000);
+  assert.equal(f.requests.length, 0);
+});
