@@ -1,4 +1,4 @@
-const minimum = { EURUSD: 0.00030, USDJPY: 0.030, GOLD: 4, SILVER: 0.10 };
+const minimum = { AUDUSD: 0.00030, EURUSD: 0.00030, USDJPY: 0.030, GOLD: 4, SILVER: 0.10 };
 export const ENTRY_CROSSING_LOOKBACK_MS = 300_000;
 export const ENTRY_REFERENCE_RETENTION_MS = ENTRY_CROSSING_LOOKBACK_MS + 10_000;
 
@@ -31,7 +31,7 @@ function scanCrossings(history, start, target) {
 }
 
 export function repeatedCrossingGuard(check, asset, side, target, close, now, history,
-  repeatedMinimum = minimum[asset], lookbackMs = 180000, nearStrikeDistance) {
+  repeatedMinimum = minimum[asset], lookbackMs = 180000, nearStrikeDistance, quoteApproach = false) {
   if (!check?.allowed || repeatedMinimum === undefined) return check;
   const start = close - lookbackMs;
   const latest = history?.at(-1);
@@ -47,7 +47,7 @@ export function repeatedCrossingGuard(check, asset, side, target, close, now, hi
   const tolerance = 4 * Number.EPSILON * Math.max(target, latest.price);
   const checkApproach = nearStrikeDistance !== undefined;
   const nearStrike = checkApproach && closest <= nearStrikeDistance + tolerance;
-  const repeatedBufferRequired = crossings >= 2 || !complete ||
+  const repeatedBufferRequired = quoteApproach || crossings >= 2 || !complete ||
     (checkApproach && (crossings > 0 || nearStrike));
   const firstCrossingBufferRequired = !checkApproach && asset === 'USDJPY' && crossings === 1 && complete;
   const required = repeatedBufferRequired || firstCrossingBufferRequired;
@@ -63,10 +63,10 @@ export function repeatedCrossingGuard(check, asset, side, target, close, now, hi
 }
 
 
-export function lateEntryCrossingGuard(check, asset, side, target, close, now, history, buffer = minimum[asset]) {
+export function lateEntryCrossingGuard(check, asset, side, target, close, now, history, buffer = minimum[asset], quoteApproach = false) {
   // Use the market's existing crossing buffer to scale the near-strike band.
   return repeatedCrossingGuard(check, asset, side, target, close, now, history,
-    buffer, ENTRY_CROSSING_LOOKBACK_MS, buffer / 3);
+    buffer, ENTRY_CROSSING_LOOKBACK_MS, buffer / 3, quoteApproach);
 }
 
 export function fxWickVolatilityGuard(check, asset, target, close, history, range60) {

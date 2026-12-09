@@ -23,6 +23,20 @@ export class LateMarketRunner {
     s.yesAskSize=book.yes?.size??0;s.noAskSize=book.no?.size??0;
     s.lastQuoteMessageTs=started;
   }
+  observeAudBook(asset, market, book, at) {
+    if (asset !== 'AUDUSD' || !book) return;
+    const start = Date.parse(market.close_time) - 300000;
+    if (at < start || at >= start + 300000) return;
+    const state = this.shared[asset];
+    if (state.audQuoteWatch?.ticker !== market.ticker)
+      state.audQuoteWatch = {ticker: market.ticker, last: start, strict: false};
+    const watch = state.audQuoteWatch;
+    if (at < watch.last) return;
+    const asks = [book.yes?.price, book.no?.price];
+    watch.strict ||= at - watch.last > 10000 || asks.some(price =>
+      !Number.isFinite(price) || (price >= 0.40 - 1e-9 && price < 0.50 - 1e-9));
+    watch.last = at;
+  }
   observeExitQuote(asset, market, book, quoteAt) {
     const s = this.shared[asset];
     if (!s?.activeTrade || s.activeTrade.ticker !== market?.ticker || !book) return;
@@ -43,7 +57,8 @@ export class LateMarketRunner {
       eligible?.falling !== false && Boolean(this.marketData.canSampleFalling?.(asset));
     const wickOrLadder = eligible ? eligible.wick || eligible.ladder :
       remaining < 180000 && (!isPilotWick(asset) || pilotWickEnabled());
-    return { entry: wickOrLadder || falling, falling,
+    const watchAud = asset === 'AUDUSD' && remaining <= 300000;
+    return { entry: wickOrLadder || falling || watchAud, falling, watchAud,
       execute: wickOrLadder || (falling && remaining <= ninetyWindowMs) };
   }
   async prefetchBooks(scanAt) {
@@ -115,6 +130,7 @@ export class LateMarketRunner {
       else outcome='ACCEPTED';
       if(outcome!=='ACCEPTED') throw new Error(outcome);
 
+      this.observeAudBook(asset,market,book,started);
       this.applyBook(s,book,started);
       this.observeExitQuote(asset,market,book,started);
       return {started,book};
@@ -140,6 +156,7 @@ export class LateMarketRunner {
       const batch=await this.prefetchBooks(scanAt);
       for(const asset of Object.keys(LIVE_LATE_MARKETS)) {
         const market=this.marketData.current[asset], book=batch?.books.get(market?.ticker);
+        if(book) this.observeAudBook(asset,market,book,batch.started);
         if(book && this.entryScan(asset,market,batch.started).falling)
           this.marketData.sampleFallingBook?.(asset,market,book,batch.started);
       }
@@ -156,15 +173,15 @@ export class LateMarketRunner {
           const scan = this.entryScan(asset, market, this.now());
           // A restored position or unresolved order still needs the executor after entry closes.
           const needsExecution = scan.execute || s.activeTrade || this.executor.hasPendingOrder?.(asset);
-          if (!needsExecution && !scan.falling) continue;
+          if (!needsExecution && !scan.entry) continue;
           if(market && s.marketCloseTs>this.now() && s.marketCloseTs-this.now()<180000)
             this.log({event:'MARKET_SCAN_TIMING',asset,ticker:s.ticker,queueWaitMs:this.now()-scanAt});
           let initial=batch;
           if (market && batch) this.observeExitQuote(asset,market,batch.books.get(market.ticker),batch.started);
-          if (scan.falling && !batch?.books.has(market.ticker)) {
+          if ((scan.falling || scan.watchAud) && !batch?.books.has(market.ticker)) {
             try {
               const {started,book}=await this.refreshQuote(asset,'SCAN');
-              this.marketData.sampleFallingBook(asset,market,book,started);
+              if (scan.falling) this.marketData.sampleFallingBook(asset,market,book,started);
               initial={started,books:new Map([[market.ticker,book]]),single:true};
             } catch(error) { this.log({event:'SCAN_ERROR',asset,message:error.message}); }
           }

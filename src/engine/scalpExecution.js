@@ -56,6 +56,7 @@ const fallingNinetyStage = Object.freeze({id:'falling_90_cushion_trend',budget:F
 const wtiWickEntryWindowSeconds = 120;
 const eurUsdWickEntryWindowSeconds = 105;
 const trialWickRules = Object.freeze({
+  AUDUSD: {maxSeconds: 120, minimumCushion: 0.00014, budget: 50},
   BTC: {maxPriceExclusive: .97},
   GOLD: {maxPriceExclusive: .97},
   COPPER: {maxSeconds: copperEntryWindowSeconds},
@@ -348,7 +349,9 @@ export function createScalpExecutor(deps = {}) {
     const {asset, s} = ctx;
     if (isPythLateMarket(asset)) {
       return lateEntryCrossingGuard(check, asset, distance.side, distance.target, s.marketCloseTs, now,
-        ctx.proxy?.history?.[asset], PILOT_WICK_MARKETS[asset]?.repeatedCrossingCushion);
+        ctx.proxy?.history?.[asset], PILOT_WICK_MARKETS[asset]?.repeatedCrossingCushion,
+        asset === 'AUDUSD' && (s.audQuoteWatch?.ticker !== s.ticker || s.audQuoteWatch.strict ||
+          now - s.audQuoteWatch.last > 10000));
     }
     const buffer = isCryptoWick(asset) ? distance.target * .005 : asset === 'BTC' ? 50 : undefined;
     return buffer === undefined ? check : lateEntryCrossingGuard(check, asset, distance.side, distance.target,
@@ -433,6 +436,12 @@ export function createScalpExecutor(deps = {}) {
     if (pilot && !(checked.currentCushion + 1e-9 >= pilotWickMinimum)) {
       return {...checked, allowed: false, reason: 'PILOT_WICK_CUSHION_TOO_SMALL',
         minimumCushion: pilotWickMinimum};
+    }
+    if (ctx.asset === 'AUDUSD') {
+      if (!(checked.currentCushion + 1e-9 >= trialWickRules.AUDUSD.minimumCushion))
+        return {...checked, allowed:false, reason:'AUDUSD_WICK_CUSHION_TOO_SMALL'};
+      if (!(checked.longRecovery?.cushionChange60 + 1e-9 >= 0.00002))
+        return {...checked, allowed:false, reason:'AUDUSD_WICK_60S_NOT_WIDENING'};
     }
     if (ctx.asset === 'EURUSD') {
       const eurUsdWickMinimum = 0.00014; // 1.4 pips.
@@ -1020,7 +1029,7 @@ export function createScalpExecutor(deps = {}) {
   async function enter(ctx, wick = false) {
     const { asset, s } = ctx;
     if (asset === 'BRENT' && process.env.BRENT_WICK_LIVE_ENABLED === 'false') return;
-    if (isWickOnly(asset)) return; // Later-added markets remain available for observation and settlement.
+    if (isWickOnly(asset) && !(asset === 'AUDUSD' && wick)) return; // Later-added markets remain available for observation and settlement.
     if (process.env.SCALP_ENABLED !== 'true' || !s.farmArmed || shared.disabledAssets.includes(asset)) return;
     const scan = entryScanFor(asset, s.ticker, remainingSeconds(s));
     if (scan && !(wick ? scan.wick : scan.ladder)) return;

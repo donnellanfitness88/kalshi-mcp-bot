@@ -1088,7 +1088,7 @@ test('USD/JPY wick requires 2.0 pips before and after account checks and caps li
 
 test('markets added after November 27 cannot submit fresh orders',async()=>{
   const f=fixture({liveWick:true});
-  for(const asset of ['GBPUSD','AUDUSD','PLATINUM','USDMXN']){
+  for(const asset of ['GBPUSD','PLATINUM','USDMXN']){
     const ctx=f.ctx(asset);
     ctx.s.marketCloseTs=Date.now()+75000;
     ctx.s.yesAsk=.97;
@@ -1259,7 +1259,7 @@ test('live lineup expansion permits only the approved stages and wick rules', ()
   for (const asset of MANAGED_ASSETS) {
     const shrinkingGuard = {currentCushion: asset === 'USDJPY' ? .020 : .00020};
     assert.equal(trialAllowsOrder({...wick, asset, shrinkingGuard}),
-      ['BTC', 'GOLD', 'COPPER', 'EURUSD', 'WTI', 'USDCAD', 'USDJPY'].includes(asset));
+      ['BTC', 'GOLD', 'COPPER', 'EURUSD', 'WTI', 'USDCAD', 'USDJPY', 'AUDUSD'].includes(asset));
     for (const stageId of ['under_60', 'under_45', 'under_45_extra']) {
       const allowed = ['BTC', 'GOLD', 'SILVER'].includes(asset) ||
         (asset === 'EURUSD' && stageId === 'under_45') ||
@@ -1559,5 +1559,42 @@ test('November loss guards require half a cent for the live Copper 90-cent entry
       movement:{15:{cushionChange:0},60:{cushionChange:0}}});
     await f.executor.tick(ctx);
     assert.equal(f.requests.length,expected,JSON.stringify(f.logs));
+  }
+});
+
+test('AUD wick applies either approach trigger and sizes the qualified order with fees', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [cushion, widening, near, quote, expected] of [
+    [.00014, .00002, false, .51, 1], [.000139, .00002, false, .51, 0],
+    [.00020, .00001, false, .51, 0], [.00025, .00002, true, .51, 0],
+    [.00025, .00002, false, .49, 0], [.00032, .00002, true, .40, 1],
+  ]) {
+    const f = fixture({liveWick:true, entryScan:trialEntryScan, allowOrder:trialAllowsOrder,
+      selectLateStage:()=>null});
+    const ctx = f.ctx('AUDUSD');
+    ctx.s.marketCloseTs = now + 119000;
+    ctx.s.yesAsk = .925;
+    ctx.s.yesBid = .915;
+    const market = {ticker:ctx.s.ticker, close_time:new Date(ctx.s.marketCloseTs).toISOString()};
+    const runner = new LateMarketRunner({}, {shared:f.shared});
+    const start = ctx.s.marketCloseTs - 300000;
+    for (let at = start; at <= now; at += 5000)
+      runner.observeAudBook('AUDUSD', market, {yes:{price:at === start ? quote : .925}, no:{price:.08}}, at);
+    f.proxy.snapshot = asset => {
+      const rows = Array.from({length:1551}, (_, i) => {
+        const age = (1550 - i) * 200;
+        const distance = near && age === 150000 ? .00009 : cushion - widening * Math.min(age / 60000, 1);
+        return {sourceAt:now-age, price:2000+distance};
+      });
+      f.proxy.history[asset] = rows;
+      return {status:'FRESH_PROXY', sourceAt:now, price:rows.at(-1).price};
+    };
+    await f.executor.tick(ctx);
+    assert.equal(f.requests.length, expected, JSON.stringify(f.logs));
+    if (expected) {
+      const count = Number(f.requests[0].count);
+      assert.ok(count > 0 && count * .925 + lateFee(count, .925) <= 50);
+    }
   }
 });
