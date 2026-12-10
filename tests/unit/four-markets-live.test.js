@@ -1688,3 +1688,43 @@ test('live starters accept an ask already above 90 cents at their entry cutoffs'
     assert.equal(data.getFallingNinetySignal(asset)?.at,now);
   }
 });
+
+test('pilot ladder falls through when the starter cannot earn a net payout', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const previous = process.env.PILOT_LADDER_LIVE_ENABLED;
+  process.env.PILOT_LADDER_LIVE_ENABLED = 'true';
+  t.after(() => {
+    if (previous === undefined) delete process.env.PILOT_LADDER_LIVE_ENABLED;
+    else process.env.PILOT_LADDER_LIVE_ENABLED = previous;
+  });
+  const f = fixture({allowOrder:trialAllowsOrder});
+  const place = f.api.placeOrder;
+  f.api.placeOrder = async body => ({...await place(body), average_fee_paid:'0'});
+  const ctx = f.ctx('WTI');
+  const s = ctx.s;
+  s.marketCloseTs = now + 110000;
+  s.yesAsk = .95;
+  s.yesBid = .94;
+  f.proxy.snapshot = asset => {
+    const rows = Array.from({length:1551},(_,i)=>({sourceAt:now-310000+i*200,price:2010}));
+    f.proxy.history[asset] = rows;
+    return {status:'FRESH_PROXY',sourceAt:now,price:2010,estimatedCushion:10,
+      movement:{15:{cushionChange:0},60:{cushionChange:0}}};
+  };
+  const refresh = ctx.refreshQuote;
+  ctx.refreshQuote = async () => {
+    await refresh();
+    s.lateBook.yesBid = s.yesBid;
+    s.lateBook.noBid = 1-s.yesAsk;
+  };
+  s.marketCloseTs = now + 55000;
+  s.yesAsk = .999;
+  s.yesBid = .998;
+  const signal = {ticker:s.ticker, side:'yes', target:2000, direction:'rising', at:now};
+  ctx.getFallingNinetySignal = () => signal;
+  await f.executor.tick(ctx);
+  assert.equal(f.requests.length, 1, JSON.stringify(f.logs));
+  assert.equal(f.logs.find(row=>row.event==='ENTRY_CONFIRMED').stage, 'pilot_ladder_98');
+  assert.ok(s.activeTrade.originalCost <= 50);
+});

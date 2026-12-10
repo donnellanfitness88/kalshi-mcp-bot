@@ -1305,7 +1305,7 @@ export function createScalpExecutor(deps = {}) {
       [pilotLadderTiers[0], pilotLadderTiers[2], pilotLadderTiers[1]];
     const highestFilledFloor = Math.max(0, ...pilotLadderTiers
       .filter(tier => ledger?.records?.[tier.id]?.spent > 0).map(tier => tier.minPrice));
-    const choice = rankedTiers.flatMap(tier => {
+    const choices = rankedTiers.flatMap(tier => {
       const record = ledger?.records?.[tier.id];
       const starter = !tier.maxSeconds;
       if (tier.minPrice <= highestFilledFloor || record?.blocked || (record && retryNow()-record.lastAttemptAt < SCALP_CONFIG.lateRetryMs) ||
@@ -1315,12 +1315,12 @@ export function createScalpExecutor(deps = {}) {
       const sides = held ? [held.side] : starter ? [signal.side] : ['yes','no'];
       return sides.filter(side => (!ledger || ledger.side === side) &&
         s.lateBook?.[side]?.price >= tier.minPrice - 1e-9).map(side => ({tier,side}));
-    })[0];
-    if (!choice) return;
-    const {tier,side} = choice;
+    });
+    if (!choices.length) return;
+    const {tier: initialTier,side} = choices[0];
     const direction = side === 'yes' ? 'UP' : 'DOWN';
-    const distance = await proximity(ctx,{stage:tier,direction});
-    if (!distance.allowed || (!tier.maxSeconds && distance.target !== signal.target) ||
+    const distance = await proximity(ctx,{stage:initialTier,direction});
+    if (!distance.allowed || (!initialTier.maxSeconds && distance.target !== signal.target) ||
         !await accountMatches(asset,held,false)) return;
     const balance = (await api.getBalance(exchangeForAsset(asset)))/100;
     if (!(balance > 0 && Number.isFinite(balance))) return;
@@ -1333,18 +1333,27 @@ export function createScalpExecutor(deps = {}) {
     const age = Date.now()-s.lastQuoteMessageTs;
     const remaining = remainingSeconds(s);
     if (s.ticker !== ticker || s.activeTrade !== held || !(age >= 0 && age <= 2000) ||
-        !(remaining > 0 && remaining <= (tier.maxSeconds ?? risingNinetyWindow(asset))) ||
-        !(quote?.price >= tier.minPrice - 1e-9 && quote.price < 1 && Number.isFinite(quote.size))) return;
-    if (!tier.maxSeconds && (Date.now()-signal.at > 10000 || ctx.getFallingNinetySignal?.() !== signal)) return;
+        !(remaining > 0) || !(quote?.price > 0 && quote.price < 1 && Number.isFinite(quote.size))) return;
+    let selected;
+    for (const candidate of choices) {
+      const tier = candidate.tier;
+      if (candidate.side !== side || remaining > (tier.maxSeconds ?? risingNinetyWindow(asset)) ||
+          quote.price < tier.minPrice - 1e-9 ||
+          (!tier.maxSeconds && (Date.now()-signal.at > 10000 || ctx.getFallingNinetySignal?.() !== signal))) continue;
+      const count = Math.min(Math.floor(quote.size),lateStageSize(quote.price,balance,tier.budget,s.lateFeeMultiplier));
+      if (!Number.isSafeInteger(count) || count < 1 ||
+          count*(1-quote.price) <= lateFee(count,quote.price,s.lateFeeMultiplier) + 1e-9) continue;
+      selected = {tier,count};
+      break;
+    }
+    if (!selected) return;
+    const {tier,count} = selected;
     const reference = ctx.proxy?.snapshot(asset,distance.target,side);
     const minimum = asset === 'COPPER' ? .005 : PILOT_WICK_MARKETS[asset]?.minimumCushion ?? 0;
     if (reference?.status !== 'FRESH_PROXY' || !(reference.estimatedCushion + 1e-9 >= minimum) ||
         ![15,60].every(k => reference.movement?.[k]?.cushionChange >= -1e-9)) return;
     const guard = shrinkingCheck(ctx,distance,tier,true);
     if (!guard?.allowed) return;
-    const count = Math.min(Math.floor(quote.size),lateStageSize(quote.price,balance,tier.budget,s.lateFeeMultiplier));
-    if (!Number.isSafeInteger(count) || count < 1 ||
-        count*(1-quote.price) <= lateFee(count,quote.price,s.lateFeeMultiplier)) return;
     const body = buildDirectionalLateBuyBody(ticker,direction,count,quote.price);
     Object.assign(body,{count:count.toFixed(2),exchange_index:exchangeForAsset(asset),
       time_in_force:'immediate_or_cancel',client_order_id:crypto.randomUUID()});
