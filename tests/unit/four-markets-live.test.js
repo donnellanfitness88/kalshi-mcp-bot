@@ -1599,18 +1599,53 @@ test('AUD wick applies either approach trigger and sizes the qualified order wit
   }
 });
 
-test('Gold lower ladder floor is observed without submitting a live order', async t => {
-  const now = Date.now();
+test('pilot ladder enters at 95 without a starter, adds at 98, and stops on cumulative cost', async t => {
+  let now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  const f = fixture({ladderShadow:true, selectLateStage:productionLateStage,
-    entryScan:trialEntryScan, allowOrder:trialAllowsOrder});
-  const ctx = f.ctx('GOLD');
-  ctx.s.marketCloseTs = now + 85000;
-  ctx.s.yesAsk = .96;
-  ctx.s.yesBid = .95;
+  const previous = process.env.PILOT_LADDER_LIVE_ENABLED;
+  process.env.PILOT_LADDER_LIVE_ENABLED = 'true';
+  t.after(() => {
+    if (previous === undefined) delete process.env.PILOT_LADDER_LIVE_ENABLED;
+    else process.env.PILOT_LADDER_LIVE_ENABLED = previous;
+  });
+  const f = fixture({allowOrder:trialAllowsOrder});
+  const ctx = f.ctx('WTI');
+  const s = ctx.s;
+  s.marketCloseTs = now + 110000;
+  s.yesAsk = .95;
+  s.yesBid = .94;
+  f.proxy.snapshot = asset => {
+    const rows = Array.from({length:1551},(_,i)=>({sourceAt:now-310000+i*200,price:2010}));
+    f.proxy.history[asset] = rows;
+    return {status:'FRESH_PROXY',sourceAt:now,price:2010,estimatedCushion:10,
+      movement:{15:{cushionChange:0},60:{cushionChange:0}}};
+  };
+  const refresh = ctx.refreshQuote;
+  ctx.refreshQuote = async () => {
+    await refresh();
+    s.lateBook.yesBid = s.yesBid;
+    s.lateBook.noBid = 1-s.yesAsk;
+  };
   await f.executor.tick(ctx);
-  const observed = f.logs.find(row => row.event === 'LADDER_SHADOW');
-  assert.deepEqual(observed?.eligibleFloors, [.96, .95]);
-  assert.equal(observed?.quotedSize, 1000);
-  assert.equal(f.requests.length, 0);
+  assert.equal(f.requests.length, 1, JSON.stringify(f.logs));
+  const starterCost = s.activeTrade.originalCost;
+  assert.ok(starterCost <= 20);
+  assert.equal(f.logs.find(row=>row.event==='ENTRY_CONFIRMED').stage, 'pilot_ladder_95');
+
+  now += 55000;
+  s.yesAsk = .98;
+  s.yesBid = .97;
+  await f.executor.tick(ctx);
+  assert.equal(f.requests.length, 2, JSON.stringify(f.logs));
+  assert.ok(s.activeTrade.originalCost > 50 && s.activeTrade.originalCost <= starterCost+50);
+  const holding = s.activeTrade.count;
+  s.yesBid = .47;
+  await f.executor.tick(ctx);
+  assert.equal(f.requests.length, 3, JSON.stringify(f.logs));
+  assert.equal(f.requests[2].reduce_only, true);
+  assert.equal(Number(f.requests[2].count), holding);
+  assert.equal(s.activeTrade, null);
+  assert.equal(f.saved().lateStages[s.ticker].closed, true);
+  await f.executor.tick(ctx);
+  assert.equal(f.requests.length, 3);
 });

@@ -53,6 +53,14 @@ const usdCadEntryWindowSeconds = NINETY_ENTRY_WINDOW_SECONDS.USDCAD;
 const wickStage = Object.freeze({id:'wick_5s',minPrice:0.90});
 // Keep the existing stage ID so deployed journals retain their order history.
 const fallingNinetyStage = Object.freeze({id:'falling_90_cushion_trend',budget:FALLING_NINETY_BUDGET});
+const pilotLadderStrategy = 'pilot_ladder';
+const pilotLadderTiers = Object.freeze([
+  {id:'pilot_ladder_90', minPrice:.90, budget:10},
+  {id:'pilot_ladder_95', minPrice:.95, budget:20, maxSeconds:120},
+  {id:'pilot_ladder_98', minPrice:.98, budget:50, maxSeconds:60},
+]);
+const pilotLadderEnabled = () => process.env.PILOT_LADDER_LIVE_ENABLED !== 'false';
+const pilotLadderTier = id => pilotLadderTiers.find(tier => tier.id === id);
 const wtiWickEntryWindowSeconds = 120;
 const eurUsdWickEntryWindowSeconds = 105;
 const trialWickRules = Object.freeze({
@@ -89,6 +97,15 @@ export function trialAllowsOrder(order) {
         !(order.shrinkingGuard?.currentCushion + 1e-9 >= rule.minimumCushion)) return false;
     return rule.maxSeconds === undefined ||
       (order.entrySecondsRemaining > 0 && order.entrySecondsRemaining <= rule.maxSeconds);
+  }
+  const pilotTier = pilotLadderTier(order.stageId);
+  if (pilotTier) {
+    const yesPrice = Number(order.body.price);
+    const price = order.side === 'yes' ? yesPrice : 1 - yesPrice;
+    return pilotLadderEnabled() && Object.hasOwn(NINETY_ENTRY_WINDOW_SECONDS, order.asset) &&
+      price >= pilotTier.minPrice - 1e-9 && price < 1 &&
+      order.entrySecondsRemaining > 0 && order.entrySecondsRemaining <=
+        (pilotTier.maxSeconds ?? NINETY_ENTRY_WINDOW_SECONDS[order.asset]);
   }
   if (order.stageId === fallingNinetyStage.id) return Object.hasOwn(NINETY_ENTRY_WINDOW_SECONDS, order.asset);
   return trialAllowsLadderStage(order.asset, order.stageId);
@@ -357,8 +374,7 @@ export function createScalpExecutor(deps = {}) {
     return buffer === undefined ? check : lateEntryCrossingGuard(check, asset, distance.side, distance.target,
       s.marketCloseTs, now, history ?? getReferenceHistory(asset), buffer);
   }
-  function shrinkingCheck(ctx, distance, stage, wick = false, shadow = false, readOnly = false) {
-    const recoverySeconds = shadow ? 30 : 60;
+  function shrinkingCheck(ctx, distance, stage, wick = false) {
     const stageBudget = stage.budget;
     const key = wick ? 'wick:'+ctx.asset+':'+distance.side : ctx.asset;
     const requireLongRecovery=wick || stageBudget>=25;
@@ -376,13 +392,13 @@ export function createScalpExecutor(deps = {}) {
       asset:ctx.asset,ticker:ctx.s.ticker,side:distance.side,target:distance.target,
       proxy:ctx.proxy?.snapshot(ctx.asset,distance.target,distance.side),
       history:ctx.proxy?.history?.[ctx.asset],previous:shrinkingGuards[key],
-      secondsRemaining:remainingSeconds(ctx.s),requireLongRecovery,recoverySeconds,...extraOptions,
+      secondsRemaining:remainingSeconds(ctx.s),requireLongRecovery,...extraOptions,
       projectedLookbackSeconds:wick && ctx.asset==='WTI' ? 20 : undefined,maxHistoryGapMs,onHistoryFailure,at:Date.now()
     }) : evaluateShrinkingCushion({ history:referenceRows,
       asset:ctx.asset,ticker:ctx.s.ticker,side:distance.side,target:distance.target,
       minimumDistance:distance.minimumDistance, rapidDropMinimum:ctx.asset === 'BTC' && !wick ? 50 : distance.minimumDistance,
       secondsRemaining:remainingSeconds(ctx.s),
-      previous:shrinkingGuards[key],requireLongRecovery,recoverySeconds,...extraOptions,onHistoryFailure,now:Date.now() });
+      previous:shrinkingGuards[key],requireLongRecovery,...extraOptions,onHistoryFailure,now:Date.now() });
     if (wick && ctx.asset === 'COPPER' && check.guardState) {
       const prior = shrinkingGuards[key];
       const guard = check.guardState;
@@ -396,7 +412,7 @@ export function createScalpExecutor(deps = {}) {
         check = {...check, guardState: {...guard, projectedCrossingAt}};
       }
     }
-    if (!shadow && !readOnly && check.guardState && JSON.stringify(check.guardState)!==JSON.stringify(shrinkingGuards[key])) {
+    if (check.guardState && JSON.stringify(check.guardState)!==JSON.stringify(shrinkingGuards[key])) {
       const next={...shrinkingGuards,[key]:check.guardState};
       save({...snapshot(),shrinkingGuards:next}); // Persist a latch before any late purchase can proceed.
       shrinkingGuards=next;
@@ -684,7 +700,8 @@ export function createScalpExecutor(deps = {}) {
       }
       const cost = fill.count * fill.price + fill.fees;
       const ledger = lateStages[p.body.ticker];
-      const maximumCost=p.stageId===fallingNinetyStage.id?p.stageBudget:totalBudget(p.asset);
+      const pilotTier = pilotLadderTier(p.stageId);
+      const maximumCost = pilotTier ? 80 : p.stageId === fallingNinetyStage.id ? p.stageBudget : totalBudget(p.asset);
       if (p.stageId && (!ledger || cost > p.stageBudget + 1e-9 ||
           ledger.spent + cost > maximumCost + 1e-9)) {
         throw new Error('Late fill exceeds reserved budget; reconciliation required');
@@ -704,6 +721,7 @@ export function createScalpExecutor(deps = {}) {
           mode: p.mode ?? 'SCALP', entryOrderId: p.orderId, entryOrderIds: p.orderId ? [p.orderId] : [],
           ...(p.chartSignal ? { chartSignal: p.chartSignal, strategy: btcChartTrade } : {}),
           ...(p.retestSignal ? { strategy: btcRetestStrategy(p.retestSignal) } : {}),
+          ...(pilotTier ? {strategy:pilotLadderStrategy} : {}),
           ...(p.stageId===fallingNinetyStage.id ? { strategy:fallingNinetyStage.id } : {}),
           sim: p.sim, entrySecondsRemaining: p.entrySecondsRemaining, realizedNet: 0, originalCost: cost };
       }
@@ -712,7 +730,7 @@ export function createScalpExecutor(deps = {}) {
         : null;
       if (paperReversal) next.paperReversal = paperReversal;
       const stageRecord = ledger?.records?.[p.stageId];
-      const stageLimit = p.ladderCap ?? stageRecord?.ladderCap ?? (p.stageId === wickStage.id
+      const stageLimit = pilotTier?.budget ?? p.ladderCap ?? stageRecord?.ladderCap ?? (p.stageId === wickStage.id
         ? wickBudgetFor(p.asset) : p.stageId===fallingNinetyStage.id ? p.stageBudget
           : lateStagesFor(p.asset).find(stage => stage.id === p.stageId)?.budget);
       const fillCushion = p.shrinkingGuard?.currentCushion;
@@ -1027,44 +1045,6 @@ export function createScalpExecutor(deps = {}) {
     }
     return phase;
   }
-  const shadowLadderMarkets = new Set(['COPPER', 'WTI', 'USDCAD', 'AUDUSD']);
-  const observedLadderQuotes = new Map();
-  async function observeLadder(ctx, wick, book, bookAt) {
-    const {asset, s} = ctx;
-    const existing = asset === 'BTC' || asset === 'GOLD';
-    if (wick ? !shadowLadderMarkets.has(asset) : !existing) return;
-    const seconds = remainingSeconds(s), ticker = s.ticker;
-    const ledger = lateStages[ticker], holding = s.activeTrade;
-    const tier = seconds < 45 ? 'under_45' : 'under_60';
-    if (!(seconds > 0 && seconds <= 100) || !ticker || ledger?.closed ||
-        (holding && holding.ticker !== ticker) ||
-        (existing && (tier !== 'under_60' || ledger?.records?.under_60?.spent > 0))) return;
-    const now = Date.now();
-    if (!(now - bookAt >= 0 && now - bookAt <= 2000)) return;
-    const heldSide = holding?.side ?? ledger?.side;
-    const floors = existing ? [.96, .95] : [tier === 'under_45' ? .98 : .97];
-    for (const side of heldSide ? [heldSide] : ['yes', 'no']) {
-      const direction = side === 'yes' ? 'UP' : 'DOWN';
-      const price = wick ? book?.[side]?.price : executablePrice(s, direction, asset);
-      const size = wick ? book?.[side]?.size : side === 'yes' ? s.yesAskSize : s.noAskSize;
-      if (!(price >= floors.at(-1) - 1e-9 && price < (existing ? .97 - 1e-9 : 1))) continue;
-      if (asset !== 'BTC' && !(size >= 1)) continue;
-      const key = asset + ':' + side;
-      if (observedLadderQuotes.get(key) === ticker + ':' + bookAt) continue;
-      observedLadderQuotes.set(key, ticker + ':' + bookAt);
-      const stage = {id:tier, budget:50};
-      const distance = await proximity(ctx, {direction, stage});
-      const guard = distance.allowed ? shrinkingCheck(ctx, distance, stage, wick, false, true) : distance;
-      if (s.ticker !== ticker || Date.now() - bookAt > 2000) continue;
-      log({event:'LADDER_SHADOW', asset, ticker, side, tier,
-        eligibleFloors:floors.filter(floor => price >= floor - 1e-9),
-        guardsPassed:guard?.allowed === true, reason:guard?.reason,
-        price, quotedSize:Number.isFinite(size) && size > 0 ? size : null,
-        secondsRemaining:remainingSeconds(s), budget:stage.budget,
-        feeMultiplier:asset === 'BTC' ? 1 : s.lateFeeMultiplier,
-        liveContracts:holding?.count ?? 0});
-    }
-  }
   async function enter(ctx, wick = false) {
     const { asset, s } = ctx;
     if (asset === 'BRENT' && process.env.BRENT_WICK_LIVE_ENABLED === 'false') return;
@@ -1098,8 +1078,7 @@ export function createScalpExecutor(deps = {}) {
       return seconds < 180;
     };
     if (wick && (!wickAsset(asset) || !wickWindowOpen() || !originalTicker ||
-        (lateStages[originalTicker]?.attempted.includes(wickStage.id) &&
-          !(deps.ladderShadow && shadowLadderMarkets.has(asset))))) return;
+        lateStages[originalTicker]?.attempted.includes(wickStage.id))) return;
     if (pythLate) {
       if (!fourMarketsEnabled() || !ctx.refreshQuote || !ctx.proxy ||
           remainingSeconds(s)<=0 || remainingSeconds(s)>=180) return;
@@ -1151,13 +1130,6 @@ export function createScalpExecutor(deps = {}) {
       checkRiskGuards(s, ctx.balance, false, { skipLossCooldown: mode === 'SCALP' });
     if (risk.blocked) { entryBlocked(asset, risk.reason); return; }
     if (wick) await readWickBook(true);
-    if (deps.ladderShadow) {
-      try {
-        await observeLadder(ctx, wick, wickBook, wick ? bookAt : s.lastQuoteMessageTs);
-      } catch (error) {
-        log({event:'LADDER_SHADOW_ERROR', asset, ticker, message:error.message});
-      }
-    }
     const signal = readSignal();
     if (!signal.shouldEnter) return;
     const initialPrice = pythLate ? priceFor(signal.direction) : null;
@@ -1173,19 +1145,6 @@ export function createScalpExecutor(deps = {}) {
         target: distance.target, close: s.marketCloseTs, now, guards: shrinkingGuards});
       return crossingCheck(ctx, distance, tier, now, history);
     };
-    function observeRecovery(check, live, stage, price, phase) {
-      if (cryptoWick || !check || live?.reason !== 'SHRINK_LONG_TREND_RECOVERY' ||
-          ['AUDUSD', 'EURUSD'].includes(asset)) return;
-      const trial = shrinkingCheck(ctx, check, stage, wick, true);
-      const size = wick ? wickBook?.[check.side]?.size :
-        check.side === 'yes' ? s.yesAskSize : s.noAskSize;
-      log({event: 'RECOVERY_30S_SHADOW', asset, ticker, side:check.side,
-        stage:stage.id, phase, liveReason:live.reason, shadowAllowed:trial?.allowed === true,
-        shadowReason:trial?.reason, liveRecovery:live.longRecovery,
-        shadowRecovery:trial?.longRecovery, price, quotedSize:size,
-        feeMultiplier:hasIndependentRisk(asset) ? s.lateFeeMultiplier : 1,
-        secondsRemaining:remainingSeconds(s), observedAt:Date.now()});
-    }
     let initialTier;
     if (mode === 'LATE_SETTLEMENT') {
       const check = await proximity(ctx, signal);
@@ -1197,10 +1156,7 @@ export function createScalpExecutor(deps = {}) {
         return;
       }
       const shrink = cryptoWick ? initialTier : shrinkingCheck(ctx,check,signal.stage,wick);
-      if (shrink && !shrink.allowed) {
-        observeRecovery(check, shrink, signal.stage, priceFor(signal.direction), 'INITIAL');
-        entryBlocked(asset,shrink.reason,{shrinkingGuard:shrink}); return;
-      }
+      if (shrink && !shrink.allowed) { entryBlocked(asset,shrink.reason,{shrinkingGuard:shrink}); return; }
     }
     lastAttempt = Date.now();
     if (!sim && !(mode === 'LATE_SETTLEMENT' ? await accountMatches(asset, held, sim) : await accountFlat())) { entryBlocked(asset, 'CRYPTO_ACCOUNT_MISMATCH'); return; }
@@ -1276,7 +1232,6 @@ export function createScalpExecutor(deps = {}) {
       count = lateStageSize(price, balance, stageBudget, feeMultiplier);
     }
     if (shrinkCheck && !shrinkCheck.allowed) {
-      observeRecovery(distanceCheck, shrinkCheck, fresh.stage, priceFor(fresh.direction), 'FINAL');
       entryBlocked(asset,shrinkCheck.reason,{shrinkingGuard:shrinkCheck}); return;
     }
     if (shrinkCheck?.usdJpyDownWickBudget != null) {
@@ -1330,6 +1285,106 @@ export function createScalpExecutor(deps = {}) {
     await submit({ kind: 'entry', asset, mode, side, paperReversal,
       stageId: fresh.stage?.id, stageBudget, ladderCap, proximity: distanceCheck, shrinkingGuard: entryGuard, entrySecondsRemaining: remainingSeconds(s), direction: fresh.direction, body, sim, simYesPrice: body.price, startedAt: Date.now() });
   }
+  async function enterPilotLadder(ctx) {
+    const {asset,s} = ctx;
+    const ticker = s.ticker;
+    const held = s.activeTrade;
+    const ledger = lateStages[ticker];
+    if (!Object.hasOwn(NINETY_ENTRY_WINDOW_SECONDS, asset) || !fourMarketsEnabled() ||
+        process.env.SCALP_ENABLED !== 'true' || !s.farmArmed || simulated() ||
+        shared.disabledAssets.includes(asset) || !ctx.refreshQuote || ledger?.closed ||
+        (held && (held.strategy !== pilotLadderStrategy || held.ticker !== ticker)) ||
+        (ledger?.spent && !held)) return;
+    const seconds = remainingSeconds(s);
+    if (!(seconds > 0 && seconds <= NINETY_ENTRY_WINDOW_SECONDS[asset])) return;
+    if (!s.lateBook || !Number.isFinite(s.lastQuoteMessageTs) || Date.now() - s.lastQuoteMessageTs > 2000)
+      await (ctx.refreshInitialQuote ?? ctx.refreshQuote)();
+    const signal = ctx.getFallingNinetySignal?.();
+    const rankedTiers = [pilotLadderTiers[0], pilotLadderTiers[2], pilotLadderTiers[1]];
+    const highestFilledFloor = Math.max(0, ...pilotLadderTiers
+      .filter(tier => ledger?.records?.[tier.id]?.spent > 0).map(tier => tier.minPrice));
+    const choice = rankedTiers.flatMap(tier => {
+      const record = ledger?.records?.[tier.id];
+      const starter = !tier.maxSeconds;
+      if (tier.minPrice <= highestFilledFloor || record?.blocked || (record && retryNow()-record.lastAttemptAt < SCALP_CONFIG.lateRetryMs) ||
+          (starter && (!fallingNinetyEnabled() || signal?.direction !== 'rising' ||
+            signal.ticker !== ticker || !(Date.now()-signal.at >= 0 && Date.now()-signal.at <= 10000))) ||
+          (!starter && seconds > tier.maxSeconds)) return [];
+      const sides = held ? [held.side] : starter ? [signal.side] : ['yes','no'];
+      return sides.filter(side => (!ledger || ledger.side === side) &&
+        s.lateBook?.[side]?.price >= tier.minPrice - 1e-9).map(side => ({tier,side}));
+    })[0];
+    if (!choice) return;
+    const {tier,side} = choice;
+    const direction = side === 'yes' ? 'UP' : 'DOWN';
+    const distance = await proximity(ctx,{stage:tier,direction});
+    if (!distance.allowed || (!tier.maxSeconds && distance.target !== signal.target) ||
+        !await accountMatches(asset,held,false)) return;
+    const balance = (await api.getBalance(exchangeForAsset(asset)))/100;
+    if (!(balance > 0 && Number.isFinite(balance))) return;
+    if (s.sessionStartBalance === null) startSession(s,balance);
+    if (s.dailyStartBalance === null) startDay(s,balance);
+    persist();
+    if (checkRiskGuards(s,balance).blocked) return;
+    await ctx.refreshQuote('FINAL');
+    const quote = s.lateBook?.[side];
+    const age = Date.now()-s.lastQuoteMessageTs;
+    const remaining = remainingSeconds(s);
+    if (s.ticker !== ticker || s.activeTrade !== held || !(age >= 0 && age <= 2000) ||
+        !(remaining > 0 && remaining <= (tier.maxSeconds ?? NINETY_ENTRY_WINDOW_SECONDS[asset])) ||
+        !(quote?.price >= tier.minPrice - 1e-9 && quote.price < 1 && Number.isFinite(quote.size))) return;
+    if (!tier.maxSeconds && (Date.now()-signal.at > 10000 || ctx.getFallingNinetySignal?.() !== signal)) return;
+    const reference = ctx.proxy?.snapshot(asset,distance.target,side);
+    const minimum = asset === 'COPPER' ? .005 : PILOT_WICK_MARKETS[asset].minimumCushion;
+    if (reference?.status !== 'FRESH_PROXY' || !(reference.estimatedCushion + 1e-9 >= minimum) ||
+        ![15,60].every(k => reference.movement?.[k]?.cushionChange >= -1e-9)) return;
+    const guard = shrinkingCheck(ctx,distance,tier,true);
+    if (!guard?.allowed) return;
+    const count = Math.min(Math.floor(quote.size),lateStageSize(quote.price,balance,tier.budget,s.lateFeeMultiplier));
+    if (!Number.isSafeInteger(count) || count < 1 ||
+        count*(1-quote.price) <= lateFee(count,quote.price,s.lateFeeMultiplier)) return;
+    const body = buildDirectionalLateBuyBody(ticker,direction,count,quote.price);
+    Object.assign(body,{count:count.toFixed(2),exchange_index:exchangeForAsset(asset),
+      time_in_force:'immediate_or_cancel',client_order_id:crypto.randomUUID()});
+    await submit({kind:'entry',asset,mode:'LATE_SETTLEMENT',side,direction,body,sim:false,
+      stageId:tier.id,stageBudget:tier.budget,proximity:distance,shrinkingGuard:guard,
+      entrySecondsRemaining:remainingSeconds(s),startedAt:Date.now()});
+  }
+
+  async function exitPilotLadder(ctx) {
+    const {asset,s} = ctx;
+    const trade = s.activeTrade;
+    if (s.ticker !== trade.ticker || remainingSeconds(s) <= 0) {
+      await settle(ctx);
+      return true;
+    }
+    if (!ctx.refreshQuote || process.env.DRY_RUN === 'true') return true;
+    await ctx.refreshQuote('PILOT_LADDER_STOP');
+    const age = Date.now()-s.lastQuoteMessageTs;
+    const bid = s.lateBook?.[trade.side+'Bid'];
+    if (s.ticker !== trade.ticker || s.activeTrade !== trade || remainingSeconds(s) <= 0 ||
+        !(age >= 0 && age <= 2000) || !(bid > 0 && bid < 1) ||
+        !Number.isFinite(s.lateFeeMultiplier)) return true;
+    if (!trade.ladderStopTriggeredAt) {
+      const proceeds = trade.count*bid - lateFee(trade.count,bid,s.lateFeeMultiplier);
+      if (proceeds + 1e-9 >= trade.originalCost/2) return false;
+      const saved = snapshot();
+      const stopped = {...trade,ladderStopTriggeredAt:Date.now()};
+      saved.positions[asset] = stopped;
+      const ledger = lateStages[trade.ticker];
+      saved.lateStages = {...lateStages,[trade.ticker]:{...ledger,closed:true}};
+      save(saved);
+      lateStages = saved.lateStages;
+      s.activeTrade = stopped;
+    }
+    const body = buildSellBody(trade.ticker,trade.side,trade.count);
+    body.price = (trade.side === 'yes' ? bid : 1-bid).toFixed(4);
+    body.exchange_index = exchangeForAsset(asset);
+    await submit({kind:'exit',asset,side:trade.side,body,sim:false,
+      reason:'PILOT_LADDER_HALF_VALUE_STOP',startedAt:Date.now()});
+    return true;
+  }
+
   async function enterFallingNinety(ctx) {
     const {asset,s}=ctx;
     if (entryScanFor(asset, s.ticker, remainingSeconds(s))?.falling === false) return;
@@ -1753,6 +1808,15 @@ export function createScalpExecutor(deps = {}) {
         manualPolls.set(ctx.asset, Date.now());
         if (await reconcileExternal(ctx)) return;
       }
+      if (ctx.s.activeTrade?.strategy === pilotLadderStrategy) {
+        if (!await exitPilotLadder(ctx) && pilotLadderEnabled()) await enterPilotLadder(ctx);
+        return;
+      }
+      if (!ctx.s.activeTrade && pilotLadderEnabled() &&
+          Object.hasOwn(NINETY_ENTRY_WINDOW_SECONDS, ctx.asset)) {
+        await enterPilotLadder(ctx);
+        if (pending || ctx.s.activeTrade) return;
+      }
       if (ctx.s.activeTrade?.mode === 'LATE_SETTLEMENT') {
         await settle(ctx);
         if (ctx.s.activeTrade?.mode === 'LATE_SETTLEMENT' &&
@@ -1768,7 +1832,7 @@ export function createScalpExecutor(deps = {}) {
       if (deps.liveWick && !pending && !isBtcRetestTrade(ctx.s.activeTrade?.strategy) &&
           (!ctx.s.activeTrade || ctx.s.activeTrade.mode==='LATE_SETTLEMENT'))
         await enter(ctx,true);
-      if (!pending && !ctx.s.activeTrade) await enterFallingNinety(ctx);
+      if (!pending && !ctx.s.activeTrade && !pilotLadderEnabled()) await enterFallingNinety(ctx);
     } catch (error) { log({ event: pending ? 'ORDER_UNCERTAIN' : 'BLOCKED', asset: ctx.asset, ticker: ctx.s.activeTrade?.ticker ?? ctx.s.ticker, error: error.message,
       clientOrderId: pending?.body.client_order_id,
       ...(pending ? { orderId: pending.orderId, requested: pending.body.count,
@@ -1791,7 +1855,7 @@ export function createScalpExecutor(deps = {}) {
     entryScanFor, hasPendingOrder: asset => pending?.asset === asset };
 }
 export const scalpExecutor = createScalpExecutor({
-  selectLateStage: productionLateStage, liveWick: true, ladderShadow: true, getBtcMinuteRange, allowOrder: trialAllowsOrder, entryScan: trialEntryScan,
+  selectLateStage: productionLateStage, liveWick: true, getBtcMinuteRange, allowOrder: trialAllowsOrder, entryScan: trialEntryScan,
 });
 export function restoreScalpExecution() {
   scalpExecutor.restore(loadJournal());
