@@ -6,6 +6,7 @@ export const PILOT_WICK_MARKETS = Object.freeze({
   USDCAD: {series:'KXUSDCAD15M', exchangeIndex:0, minimumCushion:0.00015, repeatedCrossingCushion:0.00030}
 });
 export const FALLING_NINETY_BUDGET = 1;
+export const LIVE_LADDER_STARTER_BUDGET = 100;
 export const NINETY_LOOKBACK_MS = 60_000;
 export const NINETY_ENTRY_WINDOW_SECONDS = Object.freeze({WTI: 180, COPPER: 135, USDCAD: 120});
 export const FX_RISING_NINETY_WINDOWS = Object.freeze({EURUSD:180, USDJPY:180, AUDUSD:180});

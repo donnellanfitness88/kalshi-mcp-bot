@@ -1,7 +1,7 @@
 import { state } from './state.js';
 import { scalpExecutor } from './scalpExecution.js';
 import { LIVE_LATE_MARKETS, fourMarketsEnabled, isPilotWick, pilotWickEnabled,
-  FALLING_NINETY_BUDGET, risingNinetyWindow, NINETY_LOOKBACK_MS, fallingNinetyEnabled, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS } from './lateMarkets.js';
+  FALLING_NINETY_BUDGET, LIVE_LADDER_STARTER_BUDGET, risingNinetyWindow, NINETY_LOOKBACK_MS, fallingNinetyEnabled, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS } from './lateMarkets.js';
 import { metalBook } from '../research/metalsObserver.js';
 import { startLiveLateMarketData } from './liveLateMarketData.js';
 
@@ -199,7 +199,7 @@ export class LateMarketRunner {
       capPerMarket:1082,totalCapIncludingBTC:5410,largeBTC:'OBSERVATION_ONLY',
       pilotWick:{enabled:fourMarketsEnabled() && pilotWickEnabled(),budgetPerMarket:PILOT_WICK_BUDGET,
         cutoffSeconds:PILOT_WICK_CUTOFF_SECONDS},
-      fallingNinety:{trigger:'rising',enabled:fourMarketsEnabled() && fallingNinetyEnabled(),budgetPerMarket:process.env.PILOT_LADDER_LIVE_ENABLED !== 'false' ? 10 : FALLING_NINETY_BUDGET},
+      fallingNinety:{trigger:'rising',enabled:fourMarketsEnabled() && fallingNinetyEnabled(),budgetPerMarket:process.env.PILOT_LADDER_LIVE_ENABLED !== 'false' ? LIVE_LADDER_STARTER_BUDGET : FALLING_NINETY_BUDGET},
       reference:'PYTH_SPOT_PROXY_NOT_SETTLEMENT',fixedMinimum:null,
       rapidDropFraction:.30,recoverySeconds:2});
     void this.tick();this.timer=setInterval(()=>void this.tick(),5000);this.timer.unref?.();return this;

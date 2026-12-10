@@ -1609,6 +1609,12 @@ test('pilot ladder enters at 95 without a starter, adds at 98, and stops on cumu
     else process.env.PILOT_LADDER_LIVE_ENABLED = previous;
   });
   const f = fixture({allowOrder:trialAllowsOrder});
+  const place = f.api.placeOrder;
+  f.api.placeOrder = async body => {
+    const response = await place(body);
+    const count = Number(body.count);
+    return {...response, average_fee_paid:String(lateFee(count, Number(body.price))/count)};
+  };
   const ctx = f.ctx('WTI');
   const s = ctx.s;
   s.marketCloseTs = now + 110000;
@@ -1629,7 +1635,7 @@ test('pilot ladder enters at 95 without a starter, adds at 98, and stops on cumu
   await f.executor.tick(ctx);
   assert.equal(f.requests.length, 1, JSON.stringify(f.logs));
   const starterCost = s.activeTrade.originalCost;
-  assert.ok(starterCost <= 20);
+  assert.ok(starterCost > 199 && starterCost <= 200);
   assert.equal(f.logs.find(row=>row.event==='ENTRY_CONFIRMED').stage, 'pilot_ladder_95');
 
   now += 55000;
@@ -1637,7 +1643,7 @@ test('pilot ladder enters at 95 without a starter, adds at 98, and stops on cumu
   s.yesBid = .97;
   await f.executor.tick(ctx);
   assert.equal(f.requests.length, 2, JSON.stringify(f.logs));
-  assert.ok(s.activeTrade.originalCost > 50 && s.activeTrade.originalCost <= starterCost+50);
+  assert.ok(s.activeTrade.originalCost > starterCost+49 && s.activeTrade.originalCost <= starterCost+50);
   const holding = s.activeTrade.count;
   s.yesBid = .47;
   await f.executor.tick(ctx);
@@ -1689,7 +1695,7 @@ test('live starters accept an ask already above 90 cents at their entry cutoffs'
   }
 });
 
-test('pilot ladder falls through when the starter cannot earn a net payout', async t => {
+test('pilot ladder sizes the starter within its $100 budget near the payout ceiling', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const previous = process.env.PILOT_LADDER_LIVE_ENABLED;
@@ -1725,6 +1731,6 @@ test('pilot ladder falls through when the starter cannot earn a net payout', asy
   ctx.getFallingNinetySignal = () => signal;
   await f.executor.tick(ctx);
   assert.equal(f.requests.length, 1, JSON.stringify(f.logs));
-  assert.equal(f.logs.find(row=>row.event==='ENTRY_CONFIRMED').stage, 'pilot_ladder_98');
-  assert.ok(s.activeTrade.originalCost <= 50);
+  assert.equal(f.logs.find(row=>row.event==='ENTRY_CONFIRMED').stage, 'pilot_ladder_90');
+  assert.ok(s.activeTrade.originalCost > 99 && s.activeTrade.originalCost <= 100);
 });

@@ -6,7 +6,7 @@ import { contractQuantity, quantityUnits, addQuantity, subtractQuantity } from '
 import crypto from 'node:crypto';
 import { MANAGED_ASSETS, isPythLateMarket, fourMarketsEnabled, exchangeForAsset, LIVE_LATE_MARKETS,
   isWickOnly, isPilotWick, pilotWickEnabled, PILOT_WICK_MARKETS, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS,
-  FALLING_NINETY_BUDGET, NINETY_ENTRY_WINDOW_SECONDS, FX_RISING_NINETY_WINDOWS, risingNinetyWindow, fallingNinetyEnabled, PYTH_LIVE_MAX_HISTORY_GAP_MS } from './lateMarkets.js';
+  FALLING_NINETY_BUDGET, LIVE_LADDER_STARTER_BUDGET, NINETY_ENTRY_WINDOW_SECONDS, FX_RISING_NINETY_WINDOWS, risingNinetyWindow, fallingNinetyEnabled, PYTH_LIVE_MAX_HISTORY_GAP_MS } from './lateMarkets.js';
 import { wickMetrics } from '../research/btcWickStudy.js';
 import { metalBook, metalShrinkingCheck } from '../research/metalsObserver.js';
 import { startSession, startDay } from './riskManager.js';
@@ -55,10 +55,11 @@ const wickStage = Object.freeze({id:'wick_5s',minPrice:0.90});
 const fallingNinetyStage = Object.freeze({id:'falling_90_cushion_trend',budget:FALLING_NINETY_BUDGET});
 const pilotLadderStrategy = 'pilot_ladder';
 const pilotLadderTiers = Object.freeze([
-  {id:'pilot_ladder_90', minPrice:.90, budget:10},
-  {id:'pilot_ladder_95', minPrice:.95, budget:20, maxSeconds:120},
+  {id:'pilot_ladder_90', minPrice:.90, budget:LIVE_LADDER_STARTER_BUDGET},
+  {id:'pilot_ladder_95', minPrice:.95, budget:200, maxSeconds:120},
   {id:'pilot_ladder_98', minPrice:.98, budget:50, maxSeconds:60},
 ]);
+const pilotLadderMaxCost = pilotLadderTiers.reduce((sum,tier) => sum+tier.budget,0);
 const pilotLadderEnabled = () => process.env.PILOT_LADDER_LIVE_ENABLED !== 'false';
 const pilotLadderTier = id => pilotLadderTiers.find(tier => tier.id === id);
 const wtiWickEntryWindowSeconds = 120;
@@ -702,7 +703,7 @@ export function createScalpExecutor(deps = {}) {
       const cost = fill.count * fill.price + fill.fees;
       const ledger = lateStages[p.body.ticker];
       const pilotTier = pilotLadderTier(p.stageId);
-      const maximumCost = pilotTier ? 80 : p.stageId === fallingNinetyStage.id ? p.stageBudget : totalBudget(p.asset);
+      const maximumCost = pilotTier ? pilotLadderMaxCost : p.stageId === fallingNinetyStage.id ? p.stageBudget : totalBudget(p.asset);
       if (p.stageId && (!ledger || cost > p.stageBudget + 1e-9 ||
           ledger.spent + cost > maximumCost + 1e-9)) {
         throw new Error('Late fill exceeds reserved budget; reconciliation required');
@@ -1872,6 +1873,6 @@ export function restoreScalpExecution() {
   scalpExecutor.restore(loadJournal());
   console.log('[SCALP] ' + JSON.stringify({event: 'LIVE_LINEUP_TRIAL_STARTED',
     wickRules: trialWickRules, ladderMarkets: trialLadderMarkets, earlyLadderSeconds, fxLadderStages: trialFxLadderStages,
-    crossingLookbackSeconds: ENTRY_CROSSING_LOOKBACK_MS / 1000}));
+    liveLadderTiers: pilotLadderTiers, crossingLookbackSeconds: ENTRY_CROSSING_LOOKBACK_MS / 1000}));
 }
 
