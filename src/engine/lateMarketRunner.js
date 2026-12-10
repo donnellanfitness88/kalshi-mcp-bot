@@ -1,7 +1,7 @@
 import { state } from './state.js';
 import { scalpExecutor } from './scalpExecution.js';
 import { LIVE_LATE_MARKETS, fourMarketsEnabled, isPilotWick, pilotWickEnabled,
-  FALLING_NINETY_BUDGET, NINETY_ENTRY_WINDOW_SECONDS, NINETY_LOOKBACK_MS, fallingNinetyEnabled, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS } from './lateMarkets.js';
+  FALLING_NINETY_BUDGET, risingNinetyWindow, NINETY_LOOKBACK_MS, fallingNinetyEnabled, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS } from './lateMarkets.js';
 import { metalBook } from '../research/metalsObserver.js';
 import { startLiveLateMarketData } from './liveLateMarketData.js';
 
@@ -52,7 +52,7 @@ export class LateMarketRunner {
         this.shared.disabledAssets?.includes(asset) || !['open', 'active'].includes(market?.status) ||
         !(remaining > 0)) return { entry: false, falling: false, execute: false };
     const eligible = this.executor.entryScanFor?.(asset, market.ticker, remaining / 1000);
-    const ninetyWindowMs = NINETY_ENTRY_WINDOW_SECONDS[asset] * 1000;
+    const ninetyWindowMs = risingNinetyWindow(asset) * 1000;
     const falling = remaining <= ninetyWindowMs + NINETY_LOOKBACK_MS &&
       eligible?.falling !== false && Boolean(this.marketData.canSampleFalling?.(asset));
     const wickOrLadder = eligible ? eligible.wick || eligible.ladder :

@@ -1649,3 +1649,21 @@ test('pilot ladder enters at 95 without a starter, adds at 98, and stops on cumu
   await f.executor.tick(ctx);
   assert.equal(f.requests.length, 3);
 });
+
+test('FX Rising-90 allows only the starter inside two minutes', t => {
+  const previous = process.env.PILOT_LADDER_LIVE_ENABLED;
+  process.env.PILOT_LADDER_LIVE_ENABLED = 'true';
+  t.after(() => {
+    if (previous === undefined) delete process.env.PILOT_LADDER_LIVE_ENABLED;
+    else process.env.PILOT_LADDER_LIVE_ENABLED = previous;
+  });
+  for (const asset of ['EURUSD','USDJPY','AUDUSD']) {
+    const order = {asset,kind:'entry',mode:'LATE_SETTLEMENT',sim:false,side:'yes',
+      stageId:'pilot_ladder_90',entrySecondsRemaining:120,body:{price:.90}};
+    assert.equal(trialEntryScan(asset, 120).falling, true);
+    assert.equal(trialAllowsOrder(order), true);
+    assert.equal(trialAllowsOrder({...order,entrySecondsRemaining:121}), false);
+    for (const stageId of ['pilot_ladder_95','pilot_ladder_98'])
+      assert.equal(trialAllowsOrder({...order,stageId,entrySecondsRemaining:50,body:{price:.99}}),false);
+  }
+});

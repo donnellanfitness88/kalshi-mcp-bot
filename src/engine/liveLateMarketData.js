@@ -1,7 +1,7 @@
 import { benchmarkFeed } from '../prices/cfBenchmarks.js';
 import { activeMetalMarket, estimateMetalEntry, publicMetalRead, startFxPaperObserver } from '../research/metalsObserver.js';
 import { MetalsProxy } from '../research/metalsProxy.js';
-import { FALLING_NINETY_BUDGET, NINETY_LOOKBACK_MS, LIVE_LATE_MARKETS, fallingNinetyEnabled, isPilotWick } from './lateMarkets.js';
+import { FX_RISING_NINETY_WINDOWS, FALLING_NINETY_BUDGET, NINETY_LOOKBACK_MS, LIVE_LATE_MARKETS, fallingNinetyEnabled, risingNinetyWindow } from './lateMarkets.js';
 
 const validTarget = market => {
   const value=market?.floor_strike;
@@ -26,7 +26,7 @@ export class LiveLateMarketData {
     const current=this.current[asset];
     const active=current && Date.parse(current.close_time)>at;
     const discover=at>=(this.nextDiscovery[asset]??0);
-    const refreshTarget=active && isPilotWick(asset) && fallingNinetyEnabled() &&
+    const refreshTarget=active && risingNinetyWindow(asset) !== undefined && fallingNinetyEnabled() &&
       !validTarget(current) && at>=(this.nextTargetRead[asset]??0);
     if ((!discover && !refreshTarget) || this.pending.has(asset)) return;
     this.pending.add(asset);
@@ -51,7 +51,7 @@ export class LiveLateMarketData {
         if (market) this.nextDiscovery[asset]=Math.min(this.now()+60000,Date.parse(market.close_time));
       }
       const market=this.current[asset];
-      if (market && isPilotWick(asset) && fallingNinetyEnabled() && !validTarget(market) &&
+      if (market && risingNinetyWindow(asset) !== undefined && fallingNinetyEnabled() && !validTarget(market) &&
           this.now()>=(this.nextTargetRead[asset]??0)) {
         this.nextTargetRead[asset]=this.now()+15000;
         const {market:details}=await this.read('/markets/'+encodeURIComponent(market.ticker));
@@ -69,7 +69,7 @@ export class LiveLateMarketData {
   }
 
   canSampleFalling(asset) {
-    return asset !== 'BRENT' && isPilotWick(asset) && fallingNinetyEnabled() &&
+    return asset !== 'BRENT' && risingNinetyWindow(asset) !== undefined && fallingNinetyEnabled() &&
       this.proxy?.snapshot(asset,null,null)?.status==='FRESH_PROXY';
   }
 
@@ -89,7 +89,7 @@ export class LiveLateMarketData {
       const previous=track.previous[side];
       const series=this.series[asset];
       if (previous?.price<0.90 && at-previous.at<=NINETY_LOOKBACK_MS && series?.fee_type==='quadratic' &&
-          estimateMetalEntry({book,side,stage:{minPrice:0.90,budget:FALLING_NINETY_BUDGET},
+          estimateMetalEntry({book,side,stage:{minPrice:0.90,budget:Object.hasOwn(FX_RISING_NINETY_WINDOWS,asset) ? 10 : FALLING_NINETY_BUDGET},
             feeMultiplier:Number(series.fee_multiplier)})) {
         track.signal={ticker:market.ticker,side,at,target:Number(market.floor_strike),direction:'rising'};
       }

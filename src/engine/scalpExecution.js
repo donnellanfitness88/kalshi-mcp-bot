@@ -6,7 +6,7 @@ import { contractQuantity, quantityUnits, addQuantity, subtractQuantity } from '
 import crypto from 'node:crypto';
 import { MANAGED_ASSETS, isPythLateMarket, fourMarketsEnabled, exchangeForAsset, LIVE_LATE_MARKETS,
   isWickOnly, isPilotWick, pilotWickEnabled, PILOT_WICK_MARKETS, PILOT_WICK_BUDGET, PILOT_WICK_CUTOFF_SECONDS,
-  FALLING_NINETY_BUDGET, NINETY_ENTRY_WINDOW_SECONDS, fallingNinetyEnabled, PYTH_LIVE_MAX_HISTORY_GAP_MS } from './lateMarkets.js';
+  FALLING_NINETY_BUDGET, NINETY_ENTRY_WINDOW_SECONDS, FX_RISING_NINETY_WINDOWS, risingNinetyWindow, fallingNinetyEnabled, PYTH_LIVE_MAX_HISTORY_GAP_MS } from './lateMarkets.js';
 import { wickMetrics } from '../research/btcWickStudy.js';
 import { metalBook, metalShrinkingCheck } from '../research/metalsObserver.js';
 import { startSession, startDay } from './riskManager.js';
@@ -102,10 +102,11 @@ export function trialAllowsOrder(order) {
   if (pilotTier) {
     const yesPrice = Number(order.body.price);
     const price = order.side === 'yes' ? yesPrice : 1 - yesPrice;
-    return pilotLadderEnabled() && Object.hasOwn(NINETY_ENTRY_WINDOW_SECONDS, order.asset) &&
+    return pilotLadderEnabled() && risingNinetyWindow(order.asset) !== undefined &&
+      (!pilotTier.maxSeconds || !Object.hasOwn(FX_RISING_NINETY_WINDOWS, order.asset)) &&
       price >= pilotTier.minPrice - 1e-9 && price < 1 &&
       order.entrySecondsRemaining > 0 && order.entrySecondsRemaining <=
-        (pilotTier.maxSeconds ?? NINETY_ENTRY_WINDOW_SECONDS[order.asset]);
+        (pilotTier.maxSeconds ?? risingNinetyWindow(order.asset));
   }
   if (order.stageId === fallingNinetyStage.id) return Object.hasOwn(NINETY_ENTRY_WINDOW_SECONDS, order.asset);
   return trialAllowsLadderStage(order.asset, order.stageId);
@@ -120,7 +121,7 @@ export function trialEntryScan(asset, seconds, ledger) {
     ? pilotWickEnabled() && seconds > PILOT_WICK_CUTOFF_SECONDS
     : seconds > 0) && (wickMaxSeconds === 180 ? seconds < 180 : seconds <= wickMaxSeconds);
   const ladder = trialAllowsLadderStage(asset, productionLateStage(seconds, asset, ledger)?.id);
-  return { wick, ladder, falling: Object.hasOwn(NINETY_ENTRY_WINDOW_SECONDS, asset) };
+  return { wick, ladder, falling: risingNinetyWindow(asset) !== undefined };
 }
 const wickBudgetFor = asset => {
   if (isPilotWick(asset)) return PILOT_WICK_BUDGET;
@@ -1290,17 +1291,18 @@ export function createScalpExecutor(deps = {}) {
     const ticker = s.ticker;
     const held = s.activeTrade;
     const ledger = lateStages[ticker];
-    if (!Object.hasOwn(NINETY_ENTRY_WINDOW_SECONDS, asset) || !fourMarketsEnabled() ||
+    if (risingNinetyWindow(asset) === undefined || !fourMarketsEnabled() ||
         process.env.SCALP_ENABLED !== 'true' || !s.farmArmed || simulated() ||
         shared.disabledAssets.includes(asset) || !ctx.refreshQuote || ledger?.closed ||
         (held && (held.strategy !== pilotLadderStrategy || held.ticker !== ticker)) ||
         (ledger?.spent && !held)) return;
     const seconds = remainingSeconds(s);
-    if (!(seconds > 0 && seconds <= NINETY_ENTRY_WINDOW_SECONDS[asset])) return;
+    if (!(seconds > 0 && seconds <= risingNinetyWindow(asset))) return;
     if (!s.lateBook || !Number.isFinite(s.lastQuoteMessageTs) || Date.now() - s.lastQuoteMessageTs > 2000)
       await (ctx.refreshInitialQuote ?? ctx.refreshQuote)();
     const signal = ctx.getFallingNinetySignal?.();
-    const rankedTiers = [pilotLadderTiers[0], pilotLadderTiers[2], pilotLadderTiers[1]];
+    const rankedTiers = Object.hasOwn(FX_RISING_NINETY_WINDOWS, asset) ? [pilotLadderTiers[0]] :
+      [pilotLadderTiers[0], pilotLadderTiers[2], pilotLadderTiers[1]];
     const highestFilledFloor = Math.max(0, ...pilotLadderTiers
       .filter(tier => ledger?.records?.[tier.id]?.spent > 0).map(tier => tier.minPrice));
     const choice = rankedTiers.flatMap(tier => {
@@ -1331,11 +1333,11 @@ export function createScalpExecutor(deps = {}) {
     const age = Date.now()-s.lastQuoteMessageTs;
     const remaining = remainingSeconds(s);
     if (s.ticker !== ticker || s.activeTrade !== held || !(age >= 0 && age <= 2000) ||
-        !(remaining > 0 && remaining <= (tier.maxSeconds ?? NINETY_ENTRY_WINDOW_SECONDS[asset])) ||
+        !(remaining > 0 && remaining <= (tier.maxSeconds ?? risingNinetyWindow(asset))) ||
         !(quote?.price >= tier.minPrice - 1e-9 && quote.price < 1 && Number.isFinite(quote.size))) return;
     if (!tier.maxSeconds && (Date.now()-signal.at > 10000 || ctx.getFallingNinetySignal?.() !== signal)) return;
     const reference = ctx.proxy?.snapshot(asset,distance.target,side);
-    const minimum = asset === 'COPPER' ? .005 : PILOT_WICK_MARKETS[asset].minimumCushion;
+    const minimum = asset === 'COPPER' ? .005 : PILOT_WICK_MARKETS[asset]?.minimumCushion ?? 0;
     if (reference?.status !== 'FRESH_PROXY' || !(reference.estimatedCushion + 1e-9 >= minimum) ||
         ![15,60].every(k => reference.movement?.[k]?.cushionChange >= -1e-9)) return;
     const guard = shrinkingCheck(ctx,distance,tier,true);
@@ -1813,7 +1815,7 @@ export function createScalpExecutor(deps = {}) {
         return;
       }
       if (!ctx.s.activeTrade && pilotLadderEnabled() &&
-          Object.hasOwn(NINETY_ENTRY_WINDOW_SECONDS, ctx.asset)) {
+          risingNinetyWindow(ctx.asset) !== undefined) {
         await enterPilotLadder(ctx);
         if (pending || ctx.s.activeTrade) return;
       }
