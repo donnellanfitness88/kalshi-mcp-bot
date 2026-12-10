@@ -1667,3 +1667,24 @@ test('FX Rising-90 allows only the starter inside two minutes', t => {
       assert.equal(trialAllowsOrder({...order,stageId,entrySecondsRemaining:50,body:{price:.99}}),false);
   }
 });
+
+test('FX starter accepts an ask already above 90 cents at the two-minute boundary', async () => {
+  const {LiveLateMarketData} = await import('../../src/engine/liveLateMarketData.js');
+  let now = Date.now();
+  const data = new LiveLateMarketData({now:()=>now, proxy:{snapshot:()=>({status:'FRESH_PROXY'})}});
+  for (const asset of ['EURUSD','USDJPY','AUDUSD']) {
+    const market = {ticker:LIVE_LATE_MARKETS[asset].series+'-TEST', floor_strike:1,
+      close_time:new Date(now+121000).toISOString()};
+    data.current[asset] = market;
+    data.series[asset] = {fee_type:'quadratic',fee_multiplier:1};
+    const book = {yes:{price:.94,size:100},no:{price:.07,size:100}};
+    data.sampleFallingBook(asset,market,book,now);
+    assert.equal(data.getFallingNinetySignal(asset),null);
+    now += 1000;
+    data.sampleFallingBook(asset,market,book,now);
+    assert.equal(data.getFallingNinetySignal(asset)?.side,'yes');
+    now += 5000;
+    data.sampleFallingBook(asset,market,book,now);
+    assert.equal(data.getFallingNinetySignal(asset)?.at,now);
+  }
+});
