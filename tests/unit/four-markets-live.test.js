@@ -1668,13 +1668,13 @@ test('FX Rising-90 allows only the starter inside two minutes', t => {
   }
 });
 
-test('FX starter accepts an ask already above 90 cents at the two-minute boundary', async () => {
+test('live starters accept an ask already above 90 cents at their entry cutoffs', async () => {
   const {LiveLateMarketData} = await import('../../src/engine/liveLateMarketData.js');
   let now = Date.now();
   const data = new LiveLateMarketData({now:()=>now, proxy:{snapshot:()=>({status:'FRESH_PROXY'})}});
-  for (const asset of ['EURUSD','USDJPY','AUDUSD']) {
+  for (const [asset, seconds] of Object.entries({EURUSD:120,USDJPY:120,AUDUSD:120,WTI:180,COPPER:135,USDCAD:120})) {
     const market = {ticker:LIVE_LATE_MARKETS[asset].series+'-TEST', floor_strike:1,
-      close_time:new Date(now+121000).toISOString()};
+      close_time:new Date(now+(seconds+1)*1000).toISOString()};
     data.current[asset] = market;
     data.series[asset] = {fee_type:'quadratic',fee_multiplier:1};
     const book = {yes:{price:.94,size:100},no:{price:.07,size:100}};

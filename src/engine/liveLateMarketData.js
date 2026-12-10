@@ -1,7 +1,7 @@
 import { benchmarkFeed } from '../prices/cfBenchmarks.js';
 import { activeMetalMarket, estimateMetalEntry, publicMetalRead, startFxPaperObserver } from '../research/metalsObserver.js';
 import { MetalsProxy } from '../research/metalsProxy.js';
-import { FX_RISING_NINETY_WINDOWS, FALLING_NINETY_BUDGET, NINETY_LOOKBACK_MS, LIVE_LATE_MARKETS, fallingNinetyEnabled, risingNinetyWindow } from './lateMarkets.js';
+import { FALLING_NINETY_BUDGET, NINETY_LOOKBACK_MS, LIVE_LATE_MARKETS, fallingNinetyEnabled, risingNinetyWindow } from './lateMarkets.js';
 
 const validTarget = market => {
   const value=market?.floor_strike;
@@ -88,12 +88,12 @@ export class LiveLateMarketData {
       const [side]=sides;
       const previous=track.previous[side];
       const series=this.series[asset];
-      const fxStarter = Object.hasOwn(FX_RISING_NINETY_WINDOWS,asset);
-      const eligible = fxStarter
-        ? Date.parse(market.close_time)-at <= FX_RISING_NINETY_WINDOWS[asset]*1000
+      const liveStarter = process.env.PILOT_LADDER_LIVE_ENABLED !== 'false';
+      const eligible = liveStarter
+        ? Date.parse(market.close_time)-at <= risingNinetyWindow(asset)*1000
         : previous?.price<0.90 && at-previous.at<=NINETY_LOOKBACK_MS;
       if (eligible && series?.fee_type==='quadratic' &&
-          estimateMetalEntry({book,side,stage:{minPrice:0.90,budget:fxStarter ? 10 : FALLING_NINETY_BUDGET},
+          estimateMetalEntry({book,side,stage:{minPrice:0.90,budget:liveStarter ? 10 : FALLING_NINETY_BUDGET},
             feeMultiplier:Number(series.fee_multiplier)})) {
         track.signal={ticker:market.ticker,side,at,target:Number(market.floor_strike),direction:'rising'};
       }
