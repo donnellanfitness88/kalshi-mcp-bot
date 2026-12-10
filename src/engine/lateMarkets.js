@@ -8,7 +8,7 @@ export const PILOT_WICK_MARKETS = Object.freeze({
 export const FALLING_NINETY_BUDGET = 1;
 export const NINETY_LOOKBACK_MS = 60_000;
 export const NINETY_ENTRY_WINDOW_SECONDS = Object.freeze({WTI: 180, COPPER: 135, USDCAD: 120});
-export const FX_RISING_NINETY_WINDOWS = Object.freeze({EURUSD:120, USDJPY:120, AUDUSD:120});
+export const FX_RISING_NINETY_WINDOWS = Object.freeze({EURUSD:180, USDJPY:180, AUDUSD:180});
 export const risingNinetyWindow = asset => NINETY_ENTRY_WINDOW_SECONDS[asset] ??
   (process.env.PILOT_LADDER_LIVE_ENABLED !== 'false' ? FX_RISING_NINETY_WINDOWS[asset] : undefined);
 export const fallingNinetyEnabled = () => process.env.PILOT_FALLING_NINETY_LIVE_ENABLED !== 'false';

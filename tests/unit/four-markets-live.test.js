@@ -1650,7 +1650,7 @@ test('pilot ladder enters at 95 without a starter, adds at 98, and stops on cumu
   assert.equal(f.requests.length, 3);
 });
 
-test('FX Rising-90 allows only the starter inside two minutes', t => {
+test('FX Rising-90 allows only the starter inside three minutes', t => {
   const previous = process.env.PILOT_LADDER_LIVE_ENABLED;
   process.env.PILOT_LADDER_LIVE_ENABLED = 'true';
   t.after(() => {
@@ -1659,10 +1659,10 @@ test('FX Rising-90 allows only the starter inside two minutes', t => {
   });
   for (const asset of ['EURUSD','USDJPY','AUDUSD']) {
     const order = {asset,kind:'entry',mode:'LATE_SETTLEMENT',sim:false,side:'yes',
-      stageId:'pilot_ladder_90',entrySecondsRemaining:120,body:{price:.90}};
-    assert.equal(trialEntryScan(asset, 120).falling, true);
+      stageId:'pilot_ladder_90',entrySecondsRemaining:180,body:{price:.90}};
+    assert.equal(trialEntryScan(asset, 180).falling, true);
     assert.equal(trialAllowsOrder(order), true);
-    assert.equal(trialAllowsOrder({...order,entrySecondsRemaining:121}), false);
+    assert.equal(trialAllowsOrder({...order,entrySecondsRemaining:181}), false);
     for (const stageId of ['pilot_ladder_95','pilot_ladder_98'])
       assert.equal(trialAllowsOrder({...order,stageId,entrySecondsRemaining:50,body:{price:.99}}),false);
   }
@@ -1672,7 +1672,7 @@ test('live starters accept an ask already above 90 cents at their entry cutoffs'
   const {LiveLateMarketData} = await import('../../src/engine/liveLateMarketData.js');
   let now = Date.now();
   const data = new LiveLateMarketData({now:()=>now, proxy:{snapshot:()=>({status:'FRESH_PROXY'})}});
-  for (const [asset, seconds] of Object.entries({EURUSD:120,USDJPY:120,AUDUSD:120,WTI:180,COPPER:135,USDCAD:120})) {
+  for (const [asset, seconds] of Object.entries({EURUSD:180,USDJPY:180,AUDUSD:180,WTI:180,COPPER:135,USDCAD:120})) {
     const market = {ticker:LIVE_LATE_MARKETS[asset].series+'-TEST', floor_strike:1,
       close_time:new Date(now+(seconds+1)*1000).toISOString()};
     data.current[asset] = market;
